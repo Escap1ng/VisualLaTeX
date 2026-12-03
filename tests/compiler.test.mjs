@@ -327,10 +327,13 @@ test('XeLaTeX runs bibliography and subsequent reference passes with shell escap
     const temporaryParent = await root(t);
     const calls = [];
     const configured = {latex: {available: true, engine: 'xelatex', executable: '/engine/xelatex', bibtex: '/engine/bibtex'}};
-    const result = await compileProject(project([text('main.tex', 'source'), text('refs.bib', '@book{key,title={Book}}')]), {
+    const result = await compileProject(project([text('docs/-main draft.tex', 'source'), text('refs.bib', '@book{key,title={Book}}')]), {
         kind: 'latex', engines: configured, temporaryParent, runner: async (command, args, options) => {
             calls.push(command);
             if (command.endsWith('xelatex')) {
+                assert.equal(options.cwd, path.join(options.sourceDirectory, 'docs'));
+                assert.equal(options.env.openin_any, 'p');
+                assert.equal(args.at(-1), './-main draft.tex');
                 assert.ok(args.includes('-no-shell-escape'));
                 assert.ok(args.includes('-no-parse-first-line'));
                 await writeFile(path.join(options.outputDirectory, 'visual-workspace.aux'), '\\bibdata{refs}\n');
@@ -343,6 +346,18 @@ test('XeLaTeX runs bibliography and subsequent reference passes with shell escap
         }});
     assert.deepEqual(calls, ['/engine/xelatex', '/engine/bibtex', '/engine/xelatex', '/engine/xelatex']);
     assert.deepEqual(result.pdf, pdf);
+});
+
+test('real XeLaTeX reads a nested main file and its relative input', async t => {
+    const engines = await discoverEngines();
+    if (engines.latex.engine !== 'xelatex') return t.skip('Select XeLaTeX with VISUALLATEX_XELATEX to run this test');
+    const files = [
+        text('docs/-main draft.tex', '\\documentclass{article}\n\\begin{document}\n\\input{parts/chapter}\n\\end{document}'),
+        text('docs/parts/chapter.tex', 'Chapter text.\n\\typeout{VISUALLATEX-CHAPTER-READ}')
+    ];
+    const result = await compileProject(project(files), {kind: 'latex', engines, temporaryParent: await root(t)});
+    assert.match(result.log, /VISUALLATEX-CHAPTER-READ/);
+    assert.equal(result.pdf.subarray(0, 5).toString(), '%PDF-');
 });
 
 test('XeLaTeX reports missing bibliography engines instead of claiming successful references', async t => {

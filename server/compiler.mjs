@@ -257,8 +257,10 @@ export async function compileProject(project, options = {}) {
             if (tectonicError) throw tectonicError;
         } else if (engine.engine === 'xelatex') {
             output = path.join(outputDirectory, 'visual-workspace.pdf');
+            // Older TeX Live rejects absolute inputs with openin_any=p. The ./ prefix also keeps leading dashes literal.
+            const input = './' + path.basename(mainFile);
             const args = ['-no-shell-escape', '-no-parse-first-line', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-                '-jobname=visual-workspace', '-output-directory=' + outputDirectory, mainFile];
+                '-jobname=visual-workspace', '-output-directory=' + outputDirectory, input];
             await run(engine.executable, args);
             const aux = await readFile(path.join(outputDirectory, 'visual-workspace.aux'), 'utf8').catch(() => '');
             const bcf = await access(path.join(outputDirectory, 'visual-workspace.bcf')).then(() => true, () => false);
