@@ -170,7 +170,7 @@ export function createWorkspaceServer({
                         discard(oldest);
                     }
                     const job = {id: randomUUID(), state: 'running', active: true, log: '', mainPath: payload.mainPath,
-                        controller: new AbortController(), startedAt: now(), finishedAt: null};
+                        controller: new AbortController(), finishedAt: null};
                     jobs.set(job.id, job);
                     let delivered = false;
                     res.once('finish', () => { delivered = true; });

@@ -175,10 +175,9 @@ export function escaped(text,at) {
     for (const [source,value] of symbols) if (text.startsWith(source,at)) return {value,end:at+source.length};
     return null;
 }
-// offsets[i] maps visible insertion positions to raw token boundaries.
-export function decodeRun(text,start=0,end=text.length) {
+// Indexing needs only the string. Collect source offsets for active edits.
+export function decodeText(text,start,end,offsets) {
     let value='';
-    const offsets=[start];
     for (let i=start;i<end;) {
         const esc=escaped(text,i);
         if (esc && esc.end<=end) {
@@ -191,9 +190,13 @@ export function decodeRun(text,start=0,end=text.length) {
             if (next===i) value+=text[i++];
             else {i=Math.min(end,next);value+=' ';}
         }
-        offsets.push(i);
+        offsets?.push(i);
     }
-    return {value,offsets};
+    return value;
+}
+export function decodeRun(text,start=0,end=text.length) {
+    const offsets=[start];
+    return {value:decodeText(text,start,end,offsets),offsets};
 }
 export function newlineOf(text) {return /\r\n|\r|\n/.exec(text)?.[0] || '\n';}
 export function latexPath(mainPath,target,extension='tex') {

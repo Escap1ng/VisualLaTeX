@@ -52,7 +52,7 @@ function protectedRegions(page) {
 // A line can carry marks from several files. Never pick the tag of the
 // enclosing box alone (it can point to the next paragraph, or end{document}).
 function documentStream(traces,maps) {
-    const units=[],rows=new Map(),lines=[];
+    const units=[],rows=new Map();
     let str='';
     for (let p=0;p<traces.length;p++) {
         const page=maps.pages[p];
@@ -64,7 +64,6 @@ function documentStream(traces,maps) {
             if (!row || Math.abs(row.y-g.y)>0.8 || g.x<row.x-1) {
                 const marks=page.nearby(g.y);
                 row={y:g.y,x:g.x,page:p+1,start:str.length,end:str.length,marks};
-                lines.push(row);
                 for (const mark of marks) {
                     const k=key(mark.path,mark.line);
                     if (!rows.has(k)) rows.set(k,new Set());
@@ -89,7 +88,7 @@ function documentStream(traces,maps) {
             row.end=str.length;
         }
     }
-    return {str,units,rows,lines,budget:20_000_000};
+    return {str,units,rows,budget:20_000_000};
 }
 function tryMatch(stream,at,pattern) {
     const {str,units}=stream;

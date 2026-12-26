@@ -1,7 +1,7 @@
 // A lossless, non-executing index. Unrecognised or computed material gets a
 // source anchor, never an invented editable string. Offsets are end-exclusive.
 import {command,args,group,skipComment,skipSpace,math,environment,trim,escaped,unknownArguments,isConditional,conditionalEnd,
-    linesOf,lineAt,decodeRun,latexPath,splitKeys,FORMULAS,LABEL,CITE} from './syntax.mjs';
+    linesOf,lineAt,decodeText,latexPath,splitKeys,FORMULAS,LABEL,CITE} from './syntax.mjs';
 import {imageOptions,figureInfo,tabular,drawingPoints} from './structures.mjs';
 import {relation,expandCall} from './macros.mjs';
 
@@ -40,9 +40,9 @@ function definition(text,cmd) {
 }
 
 export function scanFile({path,text},fragment=false,knownFlags=[]) {
-    const starts=linesOf(text), nodes=[], definitions=[], tokens=[], includes=[], packages=[];
+    const starts=linesOf(text), nodes=[], definitions=[], includes=[], packages=[];
     const titleSites=[],metadata=[],flags=new Set(knownFlags),shadowed=new Set();
-    let count=0, scopeCounter=0, complete=false, truncated=false;
+    let count=0, scopeCounter=0, truncated=false;
     const line=offset=>lineAt(starts,offset);
     const push=(kind,span,other={})=>{
         if (nodes.length>60000) {truncated=true;return null;}
@@ -56,7 +56,7 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
         if (ctx.hidden || start>=end) return;
         const span=trim(text,start,end);
         if (span.start===span.end) return;
-        const {value}=decodeRun(text,span.start,span.end);
+        const value=decodeText(text,span.start,span.end);
         if (value) push(ctx.role || 'text',span,{...ctx,value});
     };
     function token(cmd,hidden) {
@@ -65,9 +65,8 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
         const name=cmd.name.replace(/\*$/,'');
         const kind=name==='label'?'label':CITE.test(name)?'citation':'reference';
         const keys=splitKeys(text,ref.arg);
-        const item=push(kind,{start:cmd.start,end:ref.end,a:ref.arg.a,b:ref.arg.b},{
+        push(kind,{start:cmd.start,end:ref.end,a:ref.arg.a,b:ref.arg.b},{
             name,keys,options:ref.options,hidden:hidden || name==='label' || name==='nocite'});
-        if (item) tokens.push(item);
         return ref.end;
     }
     function nestedLabels(a,b) {
@@ -86,10 +85,9 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
             display:span.name ? span.name!=='math' : span.display});
         nestedLabels(span.a,span.b);
     }
-    function scan(a,b,ctx,depth=0) {
+    function scan(a,b,scope,depth=0) {
         if (depth>42) {truncated=true;return;}
         let segment=a;
-        let scope=ctx;
         const emit=to=>plain(segment,to,scope);
         for (let i=a;i<b;) {
             if (++count>6_000_000 || truncated) {truncated=true;return;}
@@ -136,7 +134,6 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
                 if (!env || env.end>b) {push('source',{start:i,end:b},{name:'环境不完整'});return;}
                 end=env.end;
                 if (env.name==='document') {
-                    complete=true;
                     scan(env.a,env.b,{hidden:false},depth+1);
                     return;
                 } else if (env.literal || scope.hidden) {
@@ -242,7 +239,6 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
                 end=group(text,skipSpace(text,end),'[',']')?.end||end;
             } else if (SPACING.test(name) || name==='ignorespaces') {
                 if (name==='maketitle') titleSites.push({path,line:line(i),last:line(i),exact:true});
-                if (name==='bfseries'||name==='itshape'||name==='normalfont') scope={...scope,style:name};
             } else if (SKIP.test(name)) {
                 const param=args(text,cmd,/^(?:rule|setcounter|setlength|hypertarget)$/.test(name)?2:name==='addcontentsline'?3:1);
                 end=param.end;
@@ -260,7 +256,7 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
     }
     if (text.length>5_000_000) truncated=true;
     else scan(0,text.length,{hidden:!fragment});
-    return {path,text,starts,nodes,tokens,definitions,includes,packages,titleSites,metadata,shadowed,complete,truncated};
+    return {path,text,starts,nodes,definitions,includes,packages,titleSites,metadata,shadowed,truncated};
 }
 
 function expected(node,labels,bibliography) {
@@ -287,7 +283,7 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
     for (const file of source.values()) if (file.text.includes('\\newif'))
         for (const m of file.text.matchAll(/\\newif\s*\\(if[A-Za-z@]+)/g)) flags.add(m[1]);
     const flagKey=Array.from(flags).sort().join(' ');
-    const active=new Map(), links=[], unresolved=[], definitions=new Map(), seenDefs=new Set();
+    const active=new Map(), definitions=new Map();
     const queue=[{path:mainPath,fragment:false}];
     const labels=new Map((layout.labels||[]).map(label=>[label.key,label]));
     const bibliography=new Map((layout.bibliography||[]).map(label=>[label.key,label]));
@@ -303,16 +299,12 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         }
         active.set(file.path,parsed);
         for (const item of parsed.definitions) {
-            definitions.set(item.name,seenDefs.has(item.name) || !item.relation ? null:item);
-            seenDefs.add(item.name);
+            definitions.set(item.name,definitions.has(item.name) || !item.relation ? null:item);
         }
         for (const item of parsed.includes) {
             const direct=latexPath(mainPath,item.value,'');
             const target=source.has(direct)?direct:latexPath(mainPath,item.value);
-            if (target && source.has(target)) {
-                links.push({from:file.path,to:target,item});
-                queue.push({path:target,fragment:!item.hidden});
-            } else unresolved.push(item);
+            if (target && source.has(target)) queue.push({path:target,fragment:!item.hidden});
         }
         for (const lib of parsed.packages) {
             const target=latexPath(mainPath,lib.name,lib.extension);
@@ -362,5 +354,5 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         }
         return best;
     };
-    return {mainPath,active,files:source,links,unresolved,definitions,calls,nodes,byId,byPath,find,labels,bibliography};
+    return {mainPath,active,files:source,definitions,calls,nodes,byId,byPath,find,labels,bibliography};
 }

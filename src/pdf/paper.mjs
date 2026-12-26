@@ -59,8 +59,8 @@ export async function openPaper(result,{project,mainPath,revision,base,signal,ca
                 throw new Error('无法显示此 PDF 纸张大小');
             let trace;
             if (remaining>0 && layout.pages?.[prefix+i]?.length) {
-                try { trace=await tracePage(pdf,lib.OPS,Math.min(remaining,80000)); }
-                catch (error) {signal.throwIfAborted();}
+                try { trace=await tracePage(pdf,lib.OPS,Math.min(remaining,80000),vp); }
+                catch {signal.throwIfAborted();}
             }
             trace||={width:vp.width,height:vp.height,glyphs:[],images:[],skipped:1};
             remaining-=trace.glyphs.length;

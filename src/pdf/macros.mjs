@@ -1,6 +1,6 @@
 // A deliberately small, non-executing relation for literal macros. Only a
 // single editable slot and transparent wrappers can participate in a write.
-import {command,args,escaped,decodeRun} from './syntax.mjs';
+import {command,args,escaped,decodeText} from './syntax.mjs';
 
 const wrapper=/^(?:textbf|textit|textsf|texttt|textrm|emph|underline|textnormal|mbox)$/;
 export function literal(text,a,b) {
@@ -25,13 +25,13 @@ export function relation(text,body,arity) {
     }
     const open=text.slice(body.a,a),close=text.slice(b,body.b);
     if (arity===0) {
-        if (literal(text,a,b)) return {type:'literal',a,b,open,close,value:decodeRun(text,a,b).value};
+        if (literal(text,a,b)) return {type:'literal',a,b,open,close,value:decodeText(text,a,b)};
         const alias=/^\\([a-zA-Z@]+)(?:\{\})?$/.exec(text.slice(a,b));
         if (alias) return {type:'alias',target:alias[1],open,close};
     } else {
         const slot=text.indexOf('#1',a);
         if (slot>=a && slot+2<=b && (slot===a||literal(text,a,slot)) && (b===slot+2||literal(text,slot+2,b)))
-            return {type:'parameter',open,close,before:decodeRun(text,a,slot).value,after:decodeRun(text,slot+2,b).value};
+            return {type:'parameter',open,close,before:decodeText(text,a,slot),after:decodeText(text,slot+2,b)};
     }
     return null;
 }
@@ -53,7 +53,7 @@ export function expandCall(node,definitions,file) {
             return {...node,kind:'macro',definition:def,chain,open,close,value:part.value};
         const arg=node.parameter;
         if (part.type==='parameter' && arg && chain.length===1 && literal(file.text,arg.a,arg.b)) {
-            const value=decodeRun(file.text,arg.a,arg.b).value;
+            const value=decodeText(file.text,arg.a,arg.b);
             return {...node,kind:'argument',definition:def,chain,argValue:value,value:part.before+value+part.after};
         }
         return null;

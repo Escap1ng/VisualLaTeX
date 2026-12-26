@@ -46,7 +46,6 @@ export class PDFStudio {
         this.snapshots=[];
         this.tab='Edit';
         this.log='';
-        this.saveText='';
         this.lastTitle='首次排版';
         this.view=new PDFView({signal:this.signal,notice:text=>this.notice(text),
             onPointer:(...args)=>this.run(()=>this.input.pointer(...args)),
@@ -205,7 +204,7 @@ export class PDFStudio {
             if (!this.fresh) {this.notice('等待最新排版后再定位');return;}
             const file=this.paper.index.files.get(origin.path);
             if (!file) return;
-            const starts=linesOf(file.text);
+            const starts=this.paper.index.active.get(file.path)?.starts||linesOf(file.text);
             const start=starts[origin.line-1]??file.text.length;
             this.showTab('Source',{path:file.path,start,end:starts[origin.line]??file.text.length});
             this.notice('此处没有唯一的文字映射，已定位到附近源码');

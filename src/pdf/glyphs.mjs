@@ -107,10 +107,8 @@ export function traceOperators(ops,OPS,viewport,lookupFont=()=>null,limit=80000)
     }
     return page;
 }
-export async function tracePage(page,OPS,limit) {
-    const vp=page.getViewport({scale:1});
+export async function tracePage(page,OPS,limit,vp=page.getViewport({scale:1})) {
     if (vp.rotation) return {width:vp.width,height:vp.height,glyphs:[],images:[],skipped:1,rotated:true};
     const ops=await page.getOperatorList();
-    const trace=traceOperators(ops,OPS,vp,id=>page.commonObjs.has(id)?page.commonObjs.get(id):null,limit);
-    return trace;
+    return traceOperators(ops,OPS,vp,id=>page.commonObjs.has(id)?page.commonObjs.get(id):null,limit);
 }

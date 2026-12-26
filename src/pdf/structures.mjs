@@ -4,7 +4,7 @@ export function imageOptions(text,cmd) {
     const image=args(text,cmd);
     if (!image.arg) return null;
     const opt=image.options[0];
-    const result={start:image.start,end:image.end,name:cmd.name,file:image.arg,option:opt,
+    const result={start:image.start,end:image.end,file:image.arg,
         a:image.arg.a,b:image.arg.b,width:null};
     if (!opt) { result.canInsert=true; return result; }
     if (image.options.length>1 || /[{}%]|(?:^|,)\s*(?:height|totalheight|scale|angle|viewport|trim|origin|clip)\b/.test(opt.value)) return result;
@@ -97,7 +97,7 @@ export function tabular(text,env) {
     }
     if (row.length || text.slice(cursor,env.b).trim()) finish(env.b,env.b);
     if (!rows.length) return null;
-    return {spec,columns,rows,cells,simple};
+    return {columns,rows,cells,simple};
 }
 
 // Row/column edits touch separators and alignment tokens only. Complex tables
