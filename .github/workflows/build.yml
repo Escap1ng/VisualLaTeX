@@ -20,8 +20,8 @@ jobs:
       - name: JS 语法检查
         shell: pwsh
         run: |
-          foreach ($file in @('src/js/main.js', 'src/js/workspace.js', 'src/js/project-model.js', 'src/js/project-archive.js', 'src/js/preview.js', 'src/js/visual-math.js', 'src/js/visual-references.js', 'src/js/visual-references-ui.js', 'vendor/mathlive/mathlive.min.js', 'server/compiler.mjs', 'server/pdf-preview.mjs', 'server/server.mjs')) {
-            node --check $file
+          foreach ($file in (Get-ChildItem -File -Path 'src/js/*.js', 'src/pdf/*.mjs', 'vendor/mathlive/mathlive.min.js', 'server/*.mjs', 'scripts/*.mjs')) {
+            node --check $file.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -39,7 +39,7 @@ jobs:
           $name = "VisualLaTeX-$tag"
           New-Item -ItemType Directory -Path $name -Force | Out-Null
           Copy-Item index.html, LICENSE, README.md, README.en.md -Destination $name
-          Copy-Item src, server, scripts, vendor, screenshots, tests -Destination $name -Recurse
+          Copy-Item src, server, scripts, vendor, screenshots, tests, examples, assets -Destination $name -Recurse
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
       - name: 发布到 GitHub Release
