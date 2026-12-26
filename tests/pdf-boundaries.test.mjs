@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../src/js/project-model.js';
-import {RunBuffer,editMacro,formatRun} from '../src/pdf/edits.mjs';
+import {RunBuffer,editMacro,formatRun,formulaPatch} from '../src/pdf/edits.mjs';
 import {buildIndex} from '../src/pdf/index.mjs';
 import {restoreChanges} from '../src/pdf/report.mjs';
 
@@ -32,6 +32,30 @@ test('removing a format at a control word boundary keeps a TeX separator',()=>{
     const {file,index,apply}=fixture('\\LaTeX\\textbf{is} fun.');
     const n=index.nodes.find(n=>n.styles),run=new RunBuffer(file,n.start,n.end);
     assert.equal(apply(formatRun(file.text,run,0,2,'textbf',n.styles)),file.text.replace('\\textbf{is}','{}is'));
+});
+test('turning off a literal subrange splits the existing wrapper while preserving surrounding bytes',()=>{
+    const body='\\LaTeX\\textbf {abcde}. % note';
+    for (const [a,b,expected] of [[0,2,'{}ab\\textbf {cde}'],[1,3,'\\textbf {a}bc\\textbf {de}'],[3,5,'\\textbf {abc}de']]) {
+        const {file,index,apply}=fixture(body);
+        const n=index.nodes.find(n=>n.styles),run=new RunBuffer(file,n.start,n.end);
+        const edit=formatRun(file.text,run,a,b,'textbf',n.styles);
+        const actual=apply(edit);
+        assert.equal(actual,file.text.replace('\\textbf {abcde}',expected));
+        assert.equal(actual.slice(edit.start+edit.selectionOffset,edit.start+edit.selectionOffset+b-a),'abcde'.slice(a,b));
+    }
+    const {file,index}=fixture('\\textbf{before \\textit{inside} after}');
+    const n=index.nodes.find(n=>n.value==='inside');
+    assert.throws(()=>formatRun(file.text,new RunBuffer(file,n.start,n.end),0,3,'textbf',n.styles),/嵌套/);
+});
+test('mixed line endings in untouched equation rows survive both confirmation and a local formula edit',()=>{
+    const body='\\begin{align}\r\nx &= 3 \\\\ % keep\n  y &= 2 \\label{a}\r\n\\end{align}';
+    const {file,index,apply}=fixture(body);
+    const n=index.nodes.find(n=>n.kind==='math');
+    const visible=file.text.slice(n.a,n.b).replace(/\r\n/g,'\n');
+    assert.equal(formulaPatch(index,n,visible),null);
+    const edit=formulaPatch(index,n,visible.replace('2','7'));
+    assert.equal(edit.original,'2');
+    assert.equal(apply(edit),file.text.replace('2','7'));
 });
 test('inlining bare macros preserves their line endings, indentation and ignored space semantics',()=>{
     for(const gap of [' ',' \t ','\r\n  ','\n\n']) {

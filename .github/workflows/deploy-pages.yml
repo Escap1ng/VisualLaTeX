@@ -34,6 +34,7 @@ jobs:
           done
           node tests/smoke.mjs
           node --test
+          node scripts/check-pdf-preservation.mjs
 
       - name: 配置 Pages
         uses: actions/configure-pages@v5

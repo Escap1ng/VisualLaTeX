@@ -111,9 +111,27 @@ export function formatRun(text,buffer,start,end,name,styles=[]) {
     if (!['textit','textbf','underline','emph','texttt'].includes(name)) throw new Error('不支持该格式');
     if (start===end) throw new Error('请先选中一段文字');
     const a=buffer.offsets[start], b=buffer.offsets[end];
-    const style=styles.find(entry=>entry.name===name && entry.a===a && entry.b===b);
-    if (style) return unwrapStyle(buffer.path,text,style);
+    const style=styles.findLast(entry=>entry.name===name && entry.a<=a && entry.b>=b);
+    if (style) {
+        if (style.a===a && style.b===b) return unwrapStyle(buffer.path,text,style);
+        // Split only a transparent wrapper around this literal run. Splitting
+        // an outer command through another group's braces changes its meaning.
+        if (style.a!==buffer.start || style.b!==buffer.end || /[\r\n%]/.test(text.slice(style.start,style.a)))
+            throw new Error('嵌套格式需要完整选中，或在源码中调整');
+        const value=text.slice(a,b),first=a===style.a,last=b===style.b;
+        const left=first?delimiter(text,style.start,value):'}';
+        const right=last?'':text.slice(style.start,style.a);
+        return {...patch(buffer.path,text,first?style.start:a,last?style.end:b,left+value+right),selectionOffset:left.length};
+    }
     return patch(buffer.path,text,a,b,'\\'+name+'{'+text.slice(a,b)+'}');
+}
+export function formulaPatch(index,node,value) {
+    if (node?.kind!=='math' || index.byId.get(node.id)!==node) throw new Error('公式已变化，请重新选择');
+    const file=index.files.get(node.path);
+    // Native textareas use LF. Diff the visible form, then map only the
+    // changed range to the original bytes, even in a mixed CRLF/LF formula.
+    const run=new RunBuffer(file,node.a,node.b,true);
+    return run.change(file.text,value.replace(/\r\n?/g,'\n'))?.change||null;
 }
 export function nodePatch(index,node,value,start=node.a,end=node.b) {
     const file=index.files.get(node.path);

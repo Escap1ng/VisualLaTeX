@@ -31,3 +31,6 @@ jobs:
 
       - name: 编辑、编译服务与预览回归测试
         run: node --test
+
+      - name: 文字替换、跨文件撤销与表格保真检查
+        run: node scripts/check-pdf-preservation.mjs

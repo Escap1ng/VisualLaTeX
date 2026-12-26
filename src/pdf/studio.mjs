@@ -5,7 +5,7 @@ import {EditingInput} from './input.mjs';
 import {Inspector,kindLabel} from './inspector.mjs';
 import {makeSnapshot,remember,restoreChanges,optimize} from './report.mjs';
 import {buildIndex,isRun} from './index.mjs';
-import {nodePatch,minimalChange,RunBuffer} from './edits.mjs';
+import {formulaPatch,minimalChange,RunBuffer} from './edits.mjs';
 import {rowAt,cursorX,selectionRects} from './reflow.mjs';
 import {joinRuns} from './spans.mjs';
 import {linesOf} from './syntax.mjs';
@@ -287,8 +287,8 @@ export class PDFStudio {
                     if (current?.kind!=='math' || current.a!==node.a || current.b!==node.b ||
                         this.index.files.get(current.path).text.slice(current.a,current.b)!==source)
                         throw new Error('未能确认原公式，请重新选择');
-                    const diff=minimalChange(source,value.replace(/\r?\n/g,source.includes('\r\n')?'\r\n':'\n'));
-                    this.change(current,[nodePatch(this.index,current,diff.value,current.a+diff.start,current.a+diff.end)],'编辑公式');
+                    const edit=formulaPatch(this.index,current,value);
+                    if (edit) this.change(current,[edit],'编辑公式');
                 } else this.input.insert(mode==='block'?'\\['+value+'\\]':'$'+value+'$','插入公式');
             },
             restore:()=>{(last?.isConnected && last!==document.body?last:$('pdScroll')).focus({preventScroll:true});}

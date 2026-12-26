@@ -297,6 +297,41 @@ See \eqref{a} and \eqref{b}.
         await page.click('#btnInsertFormula');
         assert.equal(await text(),source.replace('(0,1)','(0.5,1)'));
     });
+    await scenario('flow',async()=>{
+        const source=String.raw`\documentclass{article}
+\begin{document}
+\section{Measurement}
+We use \textbf{four intervals} to sample a sequence of observations. The signal is written as $x(t)$, where $t$ is the time.
+
+Each observation requires an independent reading, separate from the first. Not every instrument is perfectly calibrated.
+
+\section{Results}
+The highest value is 65.
+\end{document}`;
+        await fromText('flow',source);await coverage();
+        await page.uncheck('#pdAuto');
+        await hit('text',0,1);await page.keyboard.insertText(' a simple method based on');
+        assert.equal(await page.locator('.pd-provisional').count(),1);
+        assert.ok(await page.locator('.pd-continuation').count()>=2);
+        const current=source.replace('We use','We use a simple method based on');
+        assert.equal(await text(),current);
+        await shot('mixed-draft');
+        const pending=page.waitForEvent('download');
+        await page.click('#pdExport');
+        const bytes=await readFile(await (await pending).path());
+        await ready();
+        assert.equal(await page.locator('.pd-mask,.pd-continuation,.pd-provisional').count(),0);
+        const full=await page.evaluate(async()=>Array.from(new Uint8Array(await visualWorkspace.pdfStudio.full.blob.arrayBuffer())));
+        assert.deepEqual(bytes,Buffer.from(full));
+        await shot('mixed-final');
+        await page.check('#pdAuto');
+        await hit('text',1,0);
+        for (let i=0;i<4;i++) await page.keyboard.press('Shift+ArrowRight');
+        await page.keyboard.press('Control+b');await ready();
+        assert.equal(await text(),current.replace('\\textbf{four intervals}','four\\textbf{ intervals}'));
+        await undo();assert.equal(await text(),current);
+        await undo();assert.equal(await text(),source);
+    });
     await scenario('ownership',async()=>{
         const source=String.raw`\documentclass{article}
 \usepackage{amsmath}

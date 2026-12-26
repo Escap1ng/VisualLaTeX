@@ -41,7 +41,7 @@
 | 目的 | 操作 | 写回范围 |
 | --- | --- | --- |
 | 写正文 | 点击、方向键、双击选词、拖选、粘贴、中文输入法 | 可定位的源码文字区间，插入保留字符时自动转义 |
-| 设格式 | 选中后按 Ctrl/Cmd+B、I、U | 添加包装命令，完整选中相应格式时可去掉包装 |
+| 设格式 | 选中后按 Ctrl/Cmd+B、I、U | 添加或去掉包装命令，单一文字格式支持局部取消，嵌套格式可能需要完整选中 |
 | 编辑标题 | 点击标题，或在「文档结构」选择 | 文本或章节命令名称，保留星号与短标题 |
 | 编辑数学 | 点公式，或在文字光标处按 ∑ | 原定界符内的内容。高级输入适合自定义公式，图形输入改动的表达式可能规范化 |
 | 选引用 | 点击编号或插入工具，核对键名 | 保留可选注释。同步重命名只处理索引到的标签和显式引用 |
@@ -71,10 +71,13 @@
 ```bash
 node tests/smoke.mjs
 node --test
+node scripts/check-pdf-preservation.mjs
 node scripts/pack-examples.mjs
 node scripts/check-pdf-browser.mjs --evidence
 ```
 
-前三项使用 Node.js 自带工具。最后一项需要在 Node 的模块查找路径中提供 Playwright，并提供 Chromium、XeLaTeX、`ctex`、`tikz` 和相应字体。Windows 默认使用 Edge，其他平台默认使用 Playwright 的 Chromium。可用 `PDF_BROWSER` 指定已安装的浏览器通道。浏览器脚本启动独立临时配置与回环服务，拦截工作台发出的外部网络请求。`--case=typing,macros` 可单跑指定场景，截图写入 `test-results/pdf-browser/`。
+前四项使用 Node.js 自带工具。`check-pdf-preservation.mjs` 用固定随机种子检查 12,000 次区间替换、4,000 次多文件编辑与历史操作、300 次行列修改。
+
+最后一项需要在 Node 的模块查找路径中提供 Playwright，并提供 Chromium、XeLaTeX、`ctex`、`tikz` 和相应字体。Windows 默认使用 Edge，其他平台默认使用 Playwright 的 Chromium。可用 `PDF_BROWSER` 指定已安装的浏览器通道。浏览器脚本启动独立临时配置与回环服务，拦截工作台发出的外部网络请求。`--case=typing,macros` 可单跑指定场景，截图写入 `test-results/pdf-browser/`。
 
 脚本覆盖项目 ZIP 导入导出、IME 合成事件、编译失败与恢复、宏作用域、公式、表格、图表、试排、撤销、跨文件标签、章节预览和窄屏布局。输入法使用 Chromium 协议模拟，窄屏通过改变视口测试。实体手机、真实输入法候选窗、其他浏览器和第三方模板仍需各自实测。

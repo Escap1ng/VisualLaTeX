@@ -382,7 +382,8 @@ export class EditingInput {
             return {...style,b:style.b+delta,end:style.end+delta};
         });
         const change=formatRun(text,buffer,this.field.selectionStart,this.field.selectionEnd,name,styles);
-        const start=change.start===sel.start?sel.start+name.length+2:change.start+change.replacement.length-(sel.end-sel.start);
+        const offset=change.selectionOffset??(change.start===sel.start?name.length+2:change.replacement.length-(sel.end-sel.start));
+        const start=change.start+offset;
         this.desk.commit([change],'切换文字格式',{revision,beforeSelection:sel,
             afterSelection:{...sel,start,end:start+sel.end-sel.start}});
     }
