@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {isProjectAux} from './sync-map.mjs';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const name='visual-workspace';
@@ -42,7 +43,7 @@ function chapterPlan(files,mainPath,changed,prior) {
     const tail=body.match(/\\end\s*\{document\}\s*$/);
     if (!tail) return null;
     const chapters=[];
-    const rest=body.slice(0,tail.index).replace(/\\include\s*\{((?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+)\}/g,(_,id)=>{
+    const rest=body.slice(0,tail.index).replace(/\\include\s*\{((?:[\p{L}\p{M}\p{N}_-]+\/)*[\p{L}\p{M}\p{N}_-]+)\}/gu,(_,id)=>{
         chapters.push(id);
         return '';
     });
@@ -84,7 +85,7 @@ export async function restoreAux(plan,out,paths) {
     const available=new Set(paths);
     let restored=0;
     for (const [rel,bytes] of plan.aux) {
-        if (!generated.has(rel) && !(available.has(rel) && /^([\w -]+\/)*[\w .-]+\.aux$/u.test(rel))) continue;
+        if (!generated.has(rel) && !(available.has(rel) && isProjectAux(rel))) continue;
         const dest=path.resolve(out,rel);
         if (!dest.startsWith(out+path.sep) || !Buffer.isBuffer(bytes)) continue;
         await writeFile(dest,bytes,{flag:'wx'});

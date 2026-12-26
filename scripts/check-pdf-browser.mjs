@@ -73,14 +73,14 @@ async function hit(...params) {
 }
 // Select an occurrence by painted glyph order, never by its proposed source
 // mapping. This catches a plausible-looking hit over the wrong token.
-async function hitGlyph(value,occurrence) {
-    const at=await page.evaluate(({value,occurrence})=>{
+async function hitGlyph(value,occurrence,fraction=0.5) {
+    const at=await page.evaluate(({value,occurrence,fraction})=>{
         const d=visualWorkspace.pdfStudio;
         const g=d.paper.pages[0].trace.glyphs.filter(x=>x.str===value)[occurrence];
         if (!g) throw new Error('Missing painted glyph '+value+' #'+occurrence);
         const r=d.view.pages[0].el.getBoundingClientRect();
-        return {x:r.left+(g.x+g.w*0.5)*d.view.scale,y:r.top+(g.y-g.em*0.24)*d.view.scale};
-    },{value,occurrence});
+        return {x:r.left+(g.x+g.w*fraction)*d.view.scale,y:r.top+(g.y-g.em*0.24)*d.view.scale};
+    },{value,occurrence,fraction});
     await page.mouse.click(at.x,at.y);
 }
 async function coverage() {
@@ -179,6 +179,40 @@ try {
             const item=entries.find(e=>e.path===file.path);
             assert.deepEqual(item.bytes,file.bytes,file.path);
         }
+    });
+    await scenario('roundtrip',async()=>{
+        const sub='数据 记录/海温曲线.tex';
+        const main='\ufeff\\documentclass{ctexart}\r\n\\begin{document}\r\n\\input{'+sub+'}\r\n\\end{document}\r\n';
+        const body='% 保留  📄\r\n\\section{海温}\n目标词留在这里。  % 保留注释 \r\n\r\n第二句里面有 \\textbf{一处} 加粗。\\par\r\n';
+        const files=[
+            {path:'main.tex',bytes:Buffer.from(main)},
+            {path:sub,bytes:Buffer.from(body)},
+            {path:'图件/原稿.pdf',bytes:await readFile('examples/fit-to-page/timing.pdf')},
+            {path:'文献/附录.bib',bytes:Buffer.from('% \xe9lan latin1\r\n','latin1')},
+            {path:'说明/样本.bin',bytes:Buffer.from([10,0,0xfe,0xff,65,4,13])}
+        ];
+        const name='带空格的中文目录';
+        const comment=JSON.stringify({format:'visual-workspace',version:1,name,activePath:'main.tex',mainPath:'main.tex'});
+        await load({id:'roundtrip',name,files,blob:ProjectArchive.writeZip(files,{comment})});
+        await coverage();
+        await hitGlyph('目',0,0.1);
+        await page.keyboard.insertText('测试 % & ');await ready();
+        async function compare(expected) {
+            await page.click('#pdReportTab');
+            const pending=page.waitForEvent('download');
+            await click('导出项目 ZIP');
+            const bytes=await readFile(await (await pending).path());
+            const exported=await ProjectArchive.readZip(new Uint8Array(bytes));
+            assert.equal(exported.length,files.length);
+            for (const file of files) {
+                const result=exported.find(e=>e.path===file.path);
+                assert.deepEqual(Buffer.from(result.bytes),file.path===sub?Buffer.from(expected):file.bytes,file.path);
+            }
+        }
+        const revised=body.replace('目标词','测试 \\% \\& 目标词');
+        await compare(revised);
+        await undo();await compare(body);
+        await page.click('#pdRedo');await ready();await compare(revised);
     });
     await scenario('layout',async()=>{
         await load(await example('fit-to-page'));await coverage();

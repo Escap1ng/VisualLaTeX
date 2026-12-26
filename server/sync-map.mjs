@@ -15,7 +15,36 @@ const canonical = file => process.platform === 'win32' ? file.toLowerCase() : fi
 const record = /^([(\[hvkxgr$])(\d+),(\d+)(?:,(-?\d+))?:(-?\d+),(-?\d+|=)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?$/;
 const inputs = /^Input:(\d+):(.+)$/;
 
+// XeTeX may write filenames in the system ANSI code page on Windows, even
+// when both the .tex source and .aux contents are UTF-8. Never guess based on
+// the basename or read these paths. Require exactly one project file across
+// all supported decodings. A collision leaves the tag unmapped.
+const pathDecoders = ['utf-8','gb18030','big5','shift_jis','euc-kr','windows-1251','windows-1252'].flatMap(label=>{
+    try { return [new TextDecoder(label,{fatal:true,ignoreBOM:true})]; }
+    catch { return []; } // Node builds with a reduced ICU data set
+});
+function inputIndex(raw,binary,cwd,lookup) {
+    if (raw.length>8192) return;
+    const find=name=>lookup.get(canonical(path.resolve(cwd,name.replace(/^"|"$/g,''))));
+    if (!binary || !/[^\x00-\x7f]/.test(raw)) return find(raw);
+    const bytes=Buffer.from(raw,'latin1');
+    let match;
+    for (const decoder of pathDecoders) {
+        let name;
+        try { name=decoder.decode(bytes); } catch { continue; }
+        const i=find(name);
+        if (i===undefined) continue;
+        if (match!==undefined && match!==i) return;
+        match=i;
+    }
+    return match;
+}
+
 export function readSyncMap(text, {files, cwd, sourceDirectory}, limit = MAX_RECORDS) {
+    // Record syntax is ASCII. Keep each filename byte intact until the Input
+    // line is resolved. String callers already supplied decoded Unicode.
+    const binary=Buffer.isBuffer(text);
+    if (binary) text=text.toString('latin1');
     const paths = files.filter(file => file.kind === 'text').map(file => file.path);
     const lookup = new Map(paths.map((file,i) => [canonical(path.resolve(sourceDirectory, file)),i]));
     const sources = new Map();
@@ -29,8 +58,9 @@ export function readSyncMap(text, {files, cwd, sourceDirectory}, limit = MAX_REC
         if (line.startsWith('Input:')) {
             const m = inputs.exec(line);
             if (!m) continue;
-            const key = canonical(path.resolve(cwd,m[2].replace(/^"|"$/g,'')));
-            if (lookup.has(key)) sources.set(m[1], lookup.get(key));
+            const i=inputIndex(m[2],binary,cwd,lookup);
+            if (i!==undefined) sources.set(m[1],i);
+            else sources.delete(m[1]);
             continue;
         }
         if (line[0] === '{') {
@@ -125,6 +155,11 @@ async function plainRead(file, max) {
     return readFile(file);
 }
 
+export function isProjectAux(rel) {
+    return /^[\p{L}\p{M}\p{N}_ ./-]+\.aux$/u.test(rel) &&
+        rel.split('/').every(part=>part && !/[. ]$/.test(part));
+}
+
 // Only read job output files that are direct children of known directories.
 // Nested .aux files are enumerated independently of untrusted \@input commands.
 export async function sidecars(directory, basename, dirs = []) {
@@ -136,9 +171,8 @@ export async function sidecars(directory, basename, dirs = []) {
         if (bytes) { pool.set(key,bytes); left -= bytes.length; }
     }
     for (const rel of dirs) {
-        if (!rel.endsWith('.aux') || pool.has(rel) || left <= 0 || !/^[\w./ -]+$/u.test(rel)) continue;
+        if (pool.has(rel) || left <= 0 || !isProjectAux(rel)) continue;
         const parts = rel.split('/');
-        if (parts.some(s=>!s || s === '.' || s === '..')) continue;
         let parent = directory;
         let valid = true;
         for (const part of parts.slice(0,-1)) {
@@ -159,7 +193,7 @@ export async function collectLayout({directory, basename, cwd, sourceDirectory, 
     try {
         const bytes = await plainRead(base+'.gz',12*1024*1024).then(
             gzip=>inflate(gzip,{maxOutputLength:32*1024*1024}),()=>plainRead(base,32*1024*1024));
-        map = readSyncMap(bytes.toString('utf8'), {cwd,sourceDirectory,files});
+        map = readSyncMap(bytes, {cwd,sourceDirectory,files});
     } catch {
         // Keep the actual PDF and diagnostics usable on engines without SyncTeX.
         map = {paths:[],pages:{},count:0,pageCount:0,truncated:false};

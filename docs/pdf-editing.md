@@ -80,4 +80,4 @@ node scripts/check-pdf-browser.mjs --evidence
 
 最后一项需要在 Node 的模块查找路径中提供 Playwright，并提供 Chromium、XeLaTeX、`ctex`、`tikz` 和相应字体。Windows 默认使用 Edge，其他平台默认使用 Playwright 的 Chromium。可用 `PDF_BROWSER` 指定已安装的浏览器通道。浏览器脚本启动独立临时配置与回环服务，拦截工作台发出的外部网络请求。`--case=typing,macros` 可单跑指定场景，截图写入 `test-results/pdf-browser/`。
 
-脚本覆盖项目 ZIP 导入导出、IME 合成事件、编译失败与恢复、宏作用域、公式、表格、图表、试排、撤销、跨文件标签、章节预览和窄屏布局。输入法使用 Chromium 协议模拟，窄屏通过改变视口测试。实体手机、真实输入法候选窗、其他浏览器和第三方模板仍需各自实测。
+脚本覆盖项目 ZIP 导入导出、IME 合成事件、编译失败与恢复、宏作用域、公式、表格、图表、试排、撤销、跨文件标签、章节预览和窄屏布局。`roundtrip` 场景在带空格的中文子目录中编辑正文，分别在编辑、撤销和重做后导出项目。每次都解压核对全部文件的字节，包括 BOM、混合换行、注释、Latin-1 文献和二进制资源。输入法使用 Chromium 协议模拟，窄屏通过改变视口测试。实体手机、真实输入法候选窗、其他浏览器和第三方模板仍需各自实测。

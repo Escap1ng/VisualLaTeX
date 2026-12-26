@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {writeFile} from 'node:fs/promises';
-import {readSyncMap, readLabels, diagnostics} from '../server/sync-map.mjs';
+import {readSyncMap, readLabels, diagnostics, isProjectAux} from '../server/sync-map.mjs';
 import {compileProject, discoverEngines} from '../server/compiler.mjs';
 
 const file=(path,text='')=>({path,text,kind:'text'});
@@ -28,6 +28,29 @@ test('SyncTeX retains project-relative positions, repeated Y and optional column
     const truncated=readSyncMap(data,{files,sourceDirectory,cwd},2);
     assert.equal(truncated.truncated,true);
     assert.equal(truncated.count,2);
+});
+test('SyncTeX matches UTF-8 and Windows code page filenames only to a unique project path',()=>{
+    const name='数据 记录/海温曲线.tex';
+    const gb=Buffer.from('cafdbedd20bcc7c2bc2fbaa3cec2c7facfdf2e746578','hex');
+    const metadata={files:[file('paper/'+name)],cwd,sourceDirectory};
+    const map=(bytes,meta=metadata)=>readSyncMap(Buffer.concat([
+        Buffer.from('Input:8:"./'),bytes,Buffer.from('"\r\n{1\r\ng8,4:0,0\r\n}1')
+    ]),meta);
+    for (const encoded of [gb,Buffer.from(name)]) {
+        const parsed=map(encoded);
+        assert.deepEqual(parsed.pages[1][0].slice(0,3),['g',0,4]);
+        assert.deepEqual(parsed.paths,['paper/'+name]);
+    }
+    const collision=file('paper/'+new TextDecoder('windows-1252').decode(gb));
+    assert.equal(map(gb,{...metadata,files:[...metadata.files,collision]}).count,0);
+    assert.equal(map(Buffer.concat([Buffer.from('../'),gb])).count,0);
+    assert.equal(map(Buffer.from('海温曲线.tex')).count,0);
+    assert.equal(map(Buffer.from([0xfe,0xff])).count,0);
+});
+test('Unicode auxiliary paths remain relative and exclude traversal and unsafe components',()=>{
+    for (const rel of ['章节/样本.aux','Annex 2/A.1.aux','données/été.aux','한글.aux']) assert.ok(isProjectAux(rel),rel);
+    for (const rel of ['../名.aux','/绝对.aux','a/./a.aux','a\\..\\b.aux','a//b.aux','bad../a.aux',
+        'x:/a.aux','a/../b.aux','文件.tex','\nname.aux']) assert.equal(isProjectAux(rel),false,rel);
 });
 test('aux data distinguishes roman page strings, nested fields, repeated keys and bibliography entries',()=>{
     const result=readLabels(['\\newlabel{energy}{{3.2}{iv}{A {nested} label}{eq.1}{}}',

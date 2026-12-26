@@ -60,6 +60,26 @@ test('reference passes stop only at convergence; the bibliography invalidates on
     assert.ok(!reuseBibliography(pool,new Map(quiet(pool,'\\citation{new}\n'))));
     function quiet(p,content){return [...p,['a.aux',Buffer.from(content)]];}
 });
+test('Unicode chapter paths retain SyncTeX records, cross-file labels and checkpoints in XeLaTeX',async t=>{
+    const engines=await discoverEngines();
+    if (engines.latex.engine!=='xelatex') return t.skip('Requires XeLaTeX');
+    const p={format:'visual-workspace',version:1,mainPath:'main.tex',files:[
+        f('main.tex',files[0].text.replace('{a}','{章节/方法}').replace('{b}','{章节/结果}')),
+        f('章节/方法.tex',files[1].text), f('章节/结果.tex',files[2].text)
+    ]};
+    const opts={kind:'latex',engines,interactive:true};
+    const base=await compileProject(p,opts);
+    assert.deepEqual(base.layout.labels,[{key:'f',number:'1',page:'1'}]);
+    assert.ok(base.layout.pages[1].some(r=>r[1]===1 && r[2]===2));
+    assert.ok(base.layout.pages[2].some(r=>r[1]===2 && r[2]===2));
+    p.files[2].text+=' Changed.';
+    const draft=await compileProject(p,{...opts,checkpoint:base.checkpoint});
+    assert.equal(draft.layout.build.mode,'chapters');
+    assert.equal(draft.layout.build.prefix,1);
+    assert.equal(draft.layout.build.verified,false);
+    assert.deepEqual(draft.layout.labels,base.layout.labels);
+    assert.ok(draft.layout.pages[1].some(r=>r[1]===2 && r[2]===2));
+});
 test('real engine can resume a chapter and preserve earlier numbering; a clean export includes both chapters',async t=>{
     const engines=await discoverEngines();
     if (engines.latex.engine!=='xelatex') return t.skip('Requires XeLaTeX');
