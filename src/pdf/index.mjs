@@ -7,9 +7,9 @@ import {relation,expandCall} from './macros.mjs';
 
 const TITLE=/^(?:section|subsection|subsubsection|chapter|part|paragraph|subparagraph|title|author|date|caption|subcaption|frametitle)$/;
 const STYLE=/^(?:textbf|textit|emph|textsc|texttt|textnormal|textrm|textsf|underline|mbox|footnote|textsuperscript|textsubscript|thanks)$/;
-const SPACING=/^(?:noindent|par|newpage|pagebreak|clearpage|cleardoublepage|smallskip|medskip|bigskip|maketitle|tableofcontents|centering|raggedright|raggedleft|bfseries|itshape|normalfont|large|Large|LARGE|Huge|huge|footnotesize|small|normalsize|tiny|qquad|quad|hfill|vfill|listoffigures|listoftables|appendix|ldots|dots|newline|linebreak|relax|protect|hline|midrule|toprule|bottomrule|today|TeX|LaTeX)$/;
-const SKIP=/^(?:documentclass|usepackage|RequirePackage|bibliography|bibliographystyle|addbibresource|printbibliography|vspace|hspace|url|pagestyle|thispagestyle|pagenumbering|color|index|includeonly|rule|addcontentsline|setcounter|setlength|graphicspath|inputminted|typeout|hypertarget|tag)$/;
-const BODY_ENV=/^(?:document|abstract|center|flushleft|flushright|quote|quotation|verse|itemize|enumerate|description|theorem|definition|example|proof|lemma|proposition|remark|corollary|titlepage|landscape|frame|block|solution|problem|exercise|appendices|multicols|minipage|figure\*?|table\*?|subfigure|subtable|wrapfigure|wraptable)$/;
+const SPACING=/^(?:noindent|par|newpage|pagebreak|clearpage|cleardoublepage|smallskip|medskip|bigskip|maketitle|tableofcontents|centering|raggedright|raggedleft|bfseries|itshape|normalfont|large|Large|LARGE|Huge|huge|footnotesize|small|normalsize|tiny|qquad|quad|hfill|vfill|listoffigures|listoftables|appendix|ldots|dots|newline|linebreak|relax|protect|hline|midrule|toprule|bottomrule|today|TeX|LaTeX|ignorespaces)$/;
+const SKIP=/^(?:bibliography|bibliographystyle|addbibresource|printbibliography|vspace|hspace|url|pagestyle|thispagestyle|pagenumbering|color|index|includeonly|rule|addcontentsline|setcounter|setlength|graphicspath|inputminted|typeout|hypertarget|tag)$/;
+const BODY_ENV=/^(?:abstract|center|flushleft|flushright|quote|quotation|verse|itemize|enumerate|description|theorem|definition|example|proof|lemma|proposition|remark|corollary|titlepage|landscape|frame|block|solution|problem|exercise|appendices|multicols|minipage|figure\*?|table\*?|subfigure|subtable|wrapfigure|wraptable)$/;
 const DEFINITION=/^(?:newcommand|renewcommand|providecommand|DeclareRobustCommand|def|gdef|edef|xdef)$/;
 export const isRun = node => ['text','heading','caption','cell'].includes(node?.kind);
 
@@ -237,7 +237,7 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
                 end=token(cmd,false);
             } else if (name==='item' || name==='\\') {
                 end=group(text,skipSpace(text,end),'[',']')?.end||end;
-            } else if (SPACING.test(name) || name==='ignorespaces') {
+            } else if (SPACING.test(name)) {
                 if (name==='maketitle') titleSites.push({path,line:line(i),last:line(i),exact:true});
             } else if (SKIP.test(name)) {
                 const param=args(text,cmd,/^(?:rule|setcounter|setlength|hypertarget)$/.test(name)?2:name==='addcontentsline'?3:1);
