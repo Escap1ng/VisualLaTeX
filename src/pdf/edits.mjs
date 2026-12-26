@@ -6,11 +6,26 @@ export function patch(path,source,start,end,replacement) {
         throw new Error('找不到原始源码区间');
     return {path,start,end,original:source.slice(start,end),replacement};
 }
+function insidePair(text,pos) {
+    return pos>0 && (/[\udc00-\udfff]/.test(text[pos]||'') ||
+        (text[pos-1]==='\r' && text[pos]==='\n'));
+}
+// Replacing "2" in \LaTeX2 by a letter must not create a different
+// command. An even number of backslashes (e.g. a line break) is literal.
+function delimiter(text,at,next) {
+    if (!/^[\p{L}@*\[\s]/u.test(next)) return '';
+    let left=at;
+    while (left && /[a-zA-Z@]/.test(text[left-1])) left--;
+    if (left===at) return '';
+    let slashes=0;
+    while (left && text[left-1]==='\\') {slashes++;left--;}
+    return slashes%2?'{}':'';
+}
 export function minimalChange(before,after,hint=null) {
     let start=0,end=before.length,stop=after.length;
     // If the user deleted the first of two identical strings, keep the second
     // one even if the first has a different LaTeX representation.
-    if (hint && Number.isInteger(hint.start) && hint.start>=0 && hint.start<=hint.end && hint.end<=end) {
+    if (hint && Number.isInteger(hint.start) && Number.isInteger(hint.end) && hint.start>=0 && hint.start<=hint.end && hint.end<=end) {
         const delta=before.length-after.length;
         let a=hint.start,b=hint.end;
         if (a===b && delta>0) {
@@ -18,14 +33,14 @@ export function minimalChange(before,after,hint=null) {
             else b+=delta;
         }
         if (a>=0 && b<=end && b-delta>=a && after.startsWith(before.slice(0,a)) && after.endsWith(before.slice(b))
-            && !/[\udc00-\udfff]/.test(before[a]||'') && !/[\udc00-\udfff]/.test(before[b]||'')) {
+            && !insidePair(before,a) && !insidePair(before,b) && !insidePair(after,a) && !insidePair(after,b-delta)) {
             return {start:a,end:b,value:after.slice(a,b-delta)};
         }
     }
     while (start<end && start<stop && before[start]===after[start]) start++;
-    if (/[\udc00-\udfff]/.test(before[start]||'')) start--;
+    if (insidePair(before,start) || insidePair(after,start)) start--;
     while (end>start && stop>start && before[end-1]===after[stop-1]) {end--;stop--;}
-    if (/[\udc00-\udfff]/.test(before[end]||'')) {end++;stop++;}
+    if (insidePair(before,end) || insidePair(after,stop)) {end++;stop++;}
     return {start,end,value:after.slice(start,stop)};
 }
 export function sourceRun(text) {
@@ -70,22 +85,34 @@ export class RunBuffer {
             encoded+=this.source ? (c==='\n'?this.newline:c) : escapeText(c,this.newline);
             mid.push(start+encoded.length);
         }
+        const guard=this.source || diff.start?'':delimiter(text,start,encoded||text.slice(end,end+2));
+        encoded=guard+encoded;
         const change=patch(this.path,text,start,end,encoded);
         const delta=encoded.length-(end-start);
         // Leave the old buffer intact until the model accepts every patch.
+        const prefix=this.offsets.slice(0,diff.start+1);
+        if (guard) {
+            prefix[0]+=guard.length;
+            for (let i=0;i<mid.length;i++) mid[i]+=guard.length;
+        }
         const next=Object.assign(Object.create(RunBuffer.prototype),this,{
-            value,offsets:this.offsets.slice(0,diff.start+1).concat(mid,this.offsets.slice(diff.end+1).map(p=>p+delta))
+            value,offsets:prefix.concat(mid,this.offsets.slice(diff.end+1).map(p=>p+delta))
         });
         return {change,next};
     }
 }
 
+export function unwrapStyle(path,text,style) {
+    const value=text.slice(style.a,style.b);
+    const guard=delimiter(text,style.start,value||text.slice(style.end,style.end+2));
+    return patch(path,text,style.start,style.end,guard+value);
+}
 export function formatRun(text,buffer,start,end,name,styles=[]) {
     if (!['textit','textbf','underline','emph','texttt'].includes(name)) throw new Error('不支持该格式');
     if (start===end) throw new Error('请先选中一段文字');
     const a=buffer.offsets[start], b=buffer.offsets[end];
     const style=styles.find(entry=>entry.name===name && entry.a===a && entry.b===b);
-    if (style) return patch(buffer.path,text,style.start,style.end,text.slice(a,b));
+    if (style) return unwrapStyle(buffer.path,text,style);
     return patch(buffer.path,text,a,b,'\\'+name+'{'+text.slice(a,b)+'}');
 }
 export function nodePatch(index,node,value,start=node.a,end=node.b) {
@@ -131,9 +158,8 @@ export function editMacro(index,node,value,shared) {
     // An unbraced control word consumes following spaces. Preserve this rule
     // even when the selected occurrence becomes literal text.
     const source=index.files.get(node.path).text;
-    let end=node.end;
-    if (node.bare) while (/[ \t]/.test(source[end]||'')) end++;
-    return nodePatch(index,node,'{'+node.open+escapeText(value)+node.close+'}',node.start,end);
+    const suffix=node.bare && /[ \t\r\n]/.test(source[node.end]||'')?'\\ignorespaces':'';
+    return nodePatch(index,node,'{'+node.open+escapeText(value)+node.close+'}'+suffix,node.start,node.end);
 }
 const KEY=/^[^\s,\\{}\[\]%#$&^~\u0000-\u001f]+$/u;
 export function changeReference(index,node,keys) {

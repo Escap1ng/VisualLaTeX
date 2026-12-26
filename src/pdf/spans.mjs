@@ -1,7 +1,7 @@
 // A multi-style selection is a concatenation of editable slices. Formatting
 // syntax stays in the gaps. The UI cannot replace half of a command or brace.
 import {isRun} from './index.mjs';
-import {RunBuffer,minimalChange,patch,formatRun} from './edits.mjs';
+import {RunBuffer,minimalChange,patch,formatRun,unwrapStyle} from './edits.mjs';
 
 const plainStyle=/^(?:textbf|textit|textsf|texttt|textrm|textnormal|textsc|emph|underline)$/;
 const paragraph=/\n[\t ]*\n/;
@@ -112,7 +112,7 @@ export class SpanBuffer {
                 const s=styled(p);
                 if (removed.has(s.start)) continue;
                 if (this.raw(start)>s.a || this.raw(end,true)<s.b) throw new Error('请完整选中需要取消格式的内容');
-                edits.push(patch(this.path,text,s.start,s.end,text.slice(s.a,s.b)));
+                edits.push(unwrapStyle(this.path,text,s));
                 removed.add(s.start);
             }
         } else {

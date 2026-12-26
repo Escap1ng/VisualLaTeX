@@ -240,7 +240,7 @@ export function scanFile({path,text},fragment=false,knownFlags=[]) {
                 end=token(cmd,false);
             } else if (name==='item' || name==='\\') {
                 end=group(text,skipSpace(text,end),'[',']')?.end||end;
-            } else if (SPACING.test(name)) {
+            } else if (SPACING.test(name) || name==='ignorespaces') {
                 if (name==='maketitle') titleSites.push({path,line:line(i),last:line(i),exact:true});
                 if (name==='bfseries'||name==='itshape'||name==='normalfont') scope={...scope,style:name};
             } else if (SKIP.test(name)) {

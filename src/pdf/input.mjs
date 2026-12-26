@@ -368,7 +368,7 @@ export class EditingInput {
             const changes=buffer.format(text,this.field.selectionStart,this.field.selectionEnd,name);
             const first=changes[0];
             if (!first) return;
-            const delta=first.replacement.startsWith('\\'+name+'{')?name.length+2:0;
+            const delta=first.replacement.startsWith('\\'+name+'{')?name.length+2:first.replacement.startsWith('{}')?2:0;
             const start=first.start+delta;
             this.desk.commit(changes,'设置跨格式选区',{revision,beforeSelection:sel,
                 afterSelection:{path:sel.path,start,end:start,side:'text'}});
@@ -379,7 +379,7 @@ export class EditingInput {
             return {...style,b:style.b+delta,end:style.end+delta};
         });
         const change=formatRun(text,buffer,this.field.selectionStart,this.field.selectionEnd,name,styles);
-        const start=change.start===sel.start?sel.start+name.length+2:change.start;
+        const start=change.start===sel.start?sel.start+name.length+2:change.start+change.replacement.length-(sel.end-sel.start);
         this.desk.commit([change],'切换文字格式',{revision,beforeSelection:sel,
             afterSelection:{...sel,start,end:start+sel.end-sel.start}});
     }
