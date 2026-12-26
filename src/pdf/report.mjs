@@ -1,30 +1,32 @@
 import {minimalChange,patch,changeWidth,changePlacement,trialProject} from './edits.mjs';
 import {linesOf,lineAt} from './syntax.mjs';
 
-export function changesBetween(before,after) {
+export function changesBetween(before,after,includeLine=true) {
     const prior=new Map(before.files.map(f=>[f.path,f]));
     const result=[];
     for (const file of after.files) {
         const old=prior.get(file.path);
         if (file.kind!=='text' || old?.kind!=='text' || file.text===old.text) continue;
-        const change=minimalChange(old.text,file.text);
-        const original=old.text.slice(change.start,change.end);
-        const line=lineAt(linesOf(old.text),change.start);
-        result.push({path:file.path,line,original,replacement:change.value,start:change.start,end:change.end});
+        const {start,end,value}=minimalChange(old.text,file.text);
+        const change=patch(file.path,old.text,start,end,value);
+        if (includeLine) change.line=lineAt(linesOf(old.text),start);
+        result.push(change);
     }
     return result;
 }
 export function restoreChanges(current,snapshot) {
-    const files=new Map(current.files.map(f=>[f.path,f.text]));
-    return changesBetween(current,snapshot).map(d=>patch(d.path,files.get(d.path),d.start,d.end,d.replacement));
+    return changesBetween(current,snapshot,false);
 }
 const warningKey=item=>item.type+' '+item.message.replace(/(?:on input line |at lines? )\d+(?:--\d+)?\.?/gi,'').trim();
-function unmatched(items=[],reference=[]) {
+function warningDelta(previous=[],current=[]) {
     // Match exact messages first, then allow a warning to move lines. Each
     // baseline occurrence can cover only one occurrence in the candidate.
     function subtract(a,b,key) {
         const pool=new Map();
-        for (const w of b) pool.set(key(w),(pool.get(key(w))||0)+1);
+        for (const w of b) {
+            const id=key(w);
+            pool.set(id,(pool.get(id)||0)+1);
+        }
         return a.filter(w=>{
             const id=key(w),count=pool.get(id);
             if (!count) return true;
@@ -33,12 +35,12 @@ function unmatched(items=[],reference=[]) {
         });
     }
     const exact=w=>w.type+' '+w.message;
-    return subtract(subtract(items,reference,exact),subtract(reference,items,exact),warningKey);
+    const first=subtract(previous,current,exact),second=subtract(current,previous,exact);
+    return {added:subtract(second,first,warningKey),removed:subtract(first,second,warningKey)};
 }
 export function compare(before,after) {
     const old=before?.layout||{},next=after.layout;
-    const added=unmatched(next.warnings,old.warnings);
-    const removed=unmatched(old.warnings,next.warnings);
+    const {added,removed}=warningDelta(old.warnings,next.warnings);
     const changedKeys=[];
     for (const [prop,kind] of [['labels','标签'],['bibliography','文献']]) {
         const a=new Map((old[prop]||[]).map(l=>[l.key,l]));
@@ -50,23 +52,16 @@ export function compare(before,after) {
         }
     }
     const changes=before?.project && after.project?changesBetween(before.project,after.project):[];
-    return {changes,added,removed,changedKeys,before:summary(old),after:summary(next)};
+    return {changes,added,removed,changedKeys,before:before?.summary||summary(old),after:after.summary||summary(next)};
 }
 export function summary(layout) {
-    const counts=[];
-    for (let i=1;i<=layout.pageCount;i++) {
-        const rows=new Map();
-        for (const [type,,line,x,y,w,h,d] of layout.pages?.[i]||[]) {
-            if (type!=='(' || w<10 || h+d<3 || h+d>60) continue;
-            const id=Math.round(y);
-            rows.set(id,(rows.get(id)||0)+1);
-        }
-        counts.push(rows.size);
-    }
     const pages=layout.pageCount||0, warnings=layout.warnings||[];
-    // Count distinct baselines, not semantic paragraphs. A folio can contribute
-    // a line. This estimate never decides whether a target page count was met.
-    return {pages,lastRows:counts.at(-1)||0,counts,overflow:warnings.filter(w=>w.type==='overflow').length,
+    // Only the last page needs the orphan-page hint. A folio may add a row.
+    const rows=new Set();
+    for (const [type,,,,y,w,h,d] of layout.pages?.[pages]||[]) {
+        if (type==='(' && w>=10 && h+d>=3 && h+d<=60) rows.add(Math.round(y));
+    }
+    return {pages,lastRows:rows.size,overflow:warnings.filter(w=>w.type==='overflow').length,
         unresolved:warnings.filter(w=>w.type==='reference').length,warnings:warnings.length};
 }
 export function makeSnapshot(paper,title='完整排版') {
@@ -74,7 +69,7 @@ export function makeSnapshot(paper,title='完整排版') {
     const {revision,project,layout}=paper;
     const data={labels:layout.labels,bibliography:layout.bibliography,pageCount:layout.pageCount,
         warnings:layout.warnings,build:layout.build};
-    return {title,revision,project,layout:data,summary:summary(layout),time:Date.now()};
+    return {title,revision,project,layout:data,summary:paper.summary||summary(layout),time:Date.now()};
 }
 export function remember(snapshots,next) {
     if (snapshots[0]?.revision===next.revision) return snapshots;

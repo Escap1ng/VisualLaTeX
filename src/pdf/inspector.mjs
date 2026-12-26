@@ -2,7 +2,7 @@ import {$} from './view.mjs';
 import {isRun} from './index.mjs';
 import {RunBuffer,changeHeading,changeWidth,changePlacement,changeReference,renameLabel,
     editMacro,editGrid,movePoint} from './edits.mjs';
-import {compare,summary} from './report.mjs';
+import {compare} from './report.mjs';
 import {raster} from './paper.mjs';
 
 const names={heading:'标题',caption:'图表题',text:'正文',math:'公式',image:'图片',reference:'交叉引用',
@@ -493,7 +493,7 @@ export class Inspector {
         }
         const info=group(title('排版检查'));
         if (p) {
-            const layout=p.layout,stats=summary(layout),b=layout.build;
+            const layout=p.layout,stats=p.summary,b=layout.build;
             const mode=b.mode==='chapters'?'章节增量':b.mode==='incremental'?'辅助文件复用':'完整编译';
             const state=!d.fresh?'源码有新修改':p.verified?'已完整编译':'增量预览待校验';
             info.append(sub(p.pages.length+' 页 · '+state),
@@ -517,7 +517,7 @@ export class Inspector {
             if (snaps[idx]) {
                 const base=snaps[idx];
                 const section=group(title('改动与影响'),text('对比 '+new Date(base.time).toLocaleTimeString()+' · '+base.title));
-                this.impact(compare(base,{layout:p.layout,project:d.project()}),section);
+                this.impact(compare(base,d.fresh?p:{layout:p.layout,summary:p.summary,project:d.project()}),section);
                 if (!d.fresh) section.append(text('源码差异已更新，页数与警告等待重排。','pd-warn'));
                 root.append(section);
             }

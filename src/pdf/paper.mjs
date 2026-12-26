@@ -1,6 +1,7 @@
 import {buildIndex} from './index.mjs';
 import {align} from './alignment.mjs';
 import {tracePage} from './glyphs.mjs';
+import {summary} from './report.mjs';
 
 export function spliceLayout(base,suffix) {
     const prefix=suffix.build?.prefix||0;
@@ -76,7 +77,7 @@ export async function openPaper(result,{project,mainPath,revision,base,signal,ca
         const limited=layout.truncated || traces.some(t=>t.truncated) || remaining<=0 ||
             Array.from(index.active.values()).some(f=>f.truncated);
         const verified=layout.build?.verified===true;
-        return {...result,layout,verified,index,maps,project,mainPath,revision,pages,limited,dispose};
+        return {...result,layout,summary:summary(layout),verified,index,maps,project,mainPath,revision,pages,limited,dispose};
     } catch (e) {
         dispose();
         throw e;

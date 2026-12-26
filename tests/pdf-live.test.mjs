@@ -4,7 +4,7 @@ import '../src/js/project-model.js';
 import {CompileClient} from '../src/pdf/client.mjs';
 import {spliceLayout} from '../src/pdf/paper.mjs';
 import {cursorX,projectedRows,rowAt,selectionRects} from '../src/pdf/reflow.mjs';
-import {makeSnapshot,remember,restoreChanges,optimize,proposals,compare} from '../src/pdf/report.mjs';
+import {makeSnapshot,remember,restoreChanges,optimize,proposals,compare,summary} from '../src/pdf/report.mjs';
 import {buildIndex} from '../src/pdf/index.mjs';
 import {changeHeading,trialProject} from '../src/pdf/edits.mjs';
 
@@ -85,6 +85,23 @@ test('chapter splice retains original page positions and rejects mismatched inve
     assert.throws(()=>spliceLayout(draft,draft));
     assert.throws(()=>spliceLayout({...parent,paths:['different']},draft));
     assert.throws(()=>spliceLayout(parent,{...draft,build:{prefix:4}}));
+});
+test('orphan-page hints count only distinct final-page baselines in the accepted size range',()=>{
+    const record=(y,width=12,height=7)=>['(',0,1,10,y,width,height,1];
+    const rows={1:[record(10),record(20),record(30)],3:[record(10),record(10.1),record(33),record(60,4),record(100,90,60)]};
+    assert.equal(summary(layout(3,{pages:rows})).lastRows,2);
+    assert.equal(summary(layout(2,{pages:rows})).lastRows,0);
+    assert.equal(summary({}).lastRows,0);
+});
+test('warning comparison pairs exact lines before moved duplicates in either direction',()=>{
+    const warn=n=>({type:'overflow',message:'Overfull at lines '+n+'--'+n});
+    const a={layout:layout(2,{warnings:[warn(3),warn(7),warn(11)]})};
+    const b={layout:layout(2,{warnings:[warn(5),warn(3)]})};
+    const forward=compare(a,b),reverse=compare(b,a);
+    assert.deepEqual(forward.removed,[warn(11)]);
+    assert.deepEqual(forward.added,[]);
+    assert.deepEqual(reverse.added,forward.removed);
+    assert.deepEqual(reverse.removed,forward.added);
 });
 test('isolated width trials skip unsafe alternatives and return a real candidate without writing the project',async()=>{
     const values=[];
