@@ -53,6 +53,7 @@ export class PDFView {
         signal.addEventListener('abort',()=>{
             observer.disconnect();this.cancelRender();
             cancelAnimationFrame(this.frame);this.frame=null;
+            cancelAnimationFrame(this.dragFrame);
             this.host.replaceChildren();
         },{once:true});
         event($('pdPrev'),'click',()=>this.go(this.active-1));
@@ -267,14 +268,35 @@ export class PDFView {
         }
         const point=this.location(e);
         if (this.pointer) {
-            if (e.pointerType!=='touch') this.onPointer('move',point,e);
+            if (e.pointerType!=='touch') {
+                this.onPointer('move',point,e);
+                this.autoscroll(e);
+            }
         } else {
             this.host.style.cursor=point.box?.points && ['text','cell','heading','caption'].includes(point.box.kind)?'text':point.box?'pointer':'default';
             this.hover(point.box);
         }
     }
+    autoscroll(e) {
+        cancelAnimationFrame(this.dragFrame);
+        if (!this.pointer || !this.rows || this.drag || this.signal.aborted) return;
+        const bounds=this.scroll.getBoundingClientRect();
+        const edge=28;
+        const dy=Math.min(0,e.clientY-bounds.top-edge)+Math.max(0,e.clientY-bounds.bottom+edge);
+        if (!dy) return;
+        this.dragFrame=requestAnimationFrame(()=>{
+            if (!this.pointer || !this.rows || this.signal.aborted) return;
+            const before=this.scroll.scrollTop;
+            this.scroll.scrollTop+=clamp(dy*0.66,-26,26);
+            if (before===this.scroll.scrollTop) return;
+            const point=this.location({clientX:e.clientX,clientY:clamp(e.clientY,bounds.top+1,bounds.bottom-1)});
+            this.onPointer('move',point,e);
+            this.autoscroll(e);
+        });
+    }
     up(e,cancel=false) {
         if (!this.pointer || this.pointer.id!==e.pointerId) return;
+        cancelAnimationFrame(this.dragFrame);
         const start=this.pointer,drag=this.drag;
         this.pointer=null;this.drag=null;
         if (drag) {

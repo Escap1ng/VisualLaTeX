@@ -3,10 +3,12 @@ import {isRun} from './index.mjs';
 import {caretAt} from './alignment.mjs';
 import {projectedRows,rowAt,cursorX} from './reflow.mjs';
 import {linesOf,lineAt} from './syntax.mjs';
+import {joinRuns,paragraphSpan,mergeParagraphs} from './spans.mjs';
 import {$} from './view.mjs';
 
 const meta=(field,buffer,side)=>({
-    path:buffer.path,start:buffer.offsets[field.selectionStart],end:buffer.offsets[field.selectionEnd],
+    path:buffer.path,start:buffer.offsets[field.selectionStart],
+    end:buffer.raw?.(field.selectionEnd,field.selectionStart!==field.selectionEnd)??buffer.offsets[field.selectionEnd],
     backward:field.selectionDirection==='backward',side
 });
 const activeEnd=field=>field.selectionDirection==='backward'?field.selectionStart:field.selectionEnd;
@@ -149,13 +151,17 @@ export class EditingInput {
             if (text && editing.node.kind!=='text' && /\n/.test(field.value)) throw new Error('该选区不支持多段输入，请在源码中修改');
             const result=buffer.change(file.text,field.value,hint);
             if (!result) {if (text) this.draw();return;}
-            const {change,next}=result;
+            const {next}=result;
+            const edits=result.changes||[result.change];
+            const change=edits[0];
+            if (!change) return;
             const side=text?'text':'source';
             const beforeSelection={path:buffer.path,start:buffer.offsets[hint?.start]??change.start,
                 end:buffer.offsets[hint?.end]??change.end,side};
             const afterSelection=meta(field,next,side);
-            this.desk.commit([change],text?'编辑文字':'编辑源码',{group,beforeSelection,afterSelection,typing:true,revision});
+            this.desk.commit(edits,text?'编辑文字':'编辑源码',{group,beforeSelection,afterSelection,typing:true,revision});
             editing.buffer=next;
+            editing.modified=true;
             editing.revision=this.desk.model.revision;
             if (text) {
                 this.draw(true);
@@ -191,11 +197,31 @@ export class EditingInput {
         if (focus) this.field.focus(noScroll);
         this.desk.tools();
     }
+    expand(span,anchor,end) {
+        if (!span || !this.active) return false;
+        const field=this.field;
+        Object.assign(this.active,{buffer:span.buffer,boxes:span.boxes,members:span.nodes,original:span.buffer.value});
+        field.value=span.buffer.value;
+        range(field,anchor,end);
+        this.draw();
+        this.desk.inspector.origin();
+        return true;
+    }
     refresh(paper,selection) {
         const active=this.active;
         if (!active || !selection || active.revision!==paper.revision) return false;
         const {start,end,path,backward}=selection;
         const current=paper.index.byId.get(active.node.id);
+        if (active.members && start<end) {
+            const first=paper.index.find(path,start),last=paper.index.find(path,end-1);
+            const span=joinRuns(paper.index,paper.maps,first,last);
+            if (span) {
+                active.node=first;
+                active.modified=false;
+                this.desk.selected=first;
+                return this.expand(span,span.buffer.visible(backward?end:start),span.buffer.visible(backward?start:end));
+            }
+        }
         const node=isRun(current)&&current.start<=start&&current.end>=end?current:paper.index.find(path,start);
         const boxes=paper.maps.byId.get(node?.id);
         if (!isRun(node) || !boxes?.length || start<node.start || start>node.end || end>node.end) {
@@ -208,7 +234,7 @@ export class EditingInput {
         }
         const file=paper.index.files.get(path);
         const next=new RunBuffer(file,node.start,node.end);
-        Object.assign(active,{boxes,node,buffer:next,virtual:false});
+        Object.assign(active,{boxes,node,buffer:next,virtual:false,members:null,original:null,modified:false});
         if (this.field.value!==next.value) this.field.value=next.value;
         this.field.setSelectionRange(next.visible(start),next.visible(end),backward?'backward':'forward');
         this.desk.selected=node;
@@ -218,7 +244,7 @@ export class EditingInput {
     draw(reveal=false) {
         const a=this.active,field=this.field;
         if (!a || this.desk.signal.aborted) return;
-        const dirty=a.virtual || field.value!==a.node.value;
+        const dirty=a.virtual || field.value!==(a.original??a.node.value);
         if (a.lastValue!==field.value || a.lastBoxes!==a.boxes || a.lastVirtual!==a.virtual) {
             a.rows=dirty?projectedRows(field.value,a.boxes,this.desk.paper.maps,(c,b)=>this.view.measure(c,b)):a.boxes;
             a.lastBoxes=a.boxes;a.lastValue=field.value;a.lastVirtual=a.virtual;
@@ -231,10 +257,25 @@ export class EditingInput {
         this.desk.location();
     }
     pointer(phase,point,event) {
-        if (phase==='end') {this.dragStart=null;return;}
+        if (phase==='end') {this.dragStart=null;this.dragOrigin=null;return;}
         const {box,x}=point;
         if (phase==='move') {
             if (this.dragStart==null || !this.active || point.page==null || !this.active.rows.length) return;
+            const d=this.desk;
+            if (box?.points && this.dragOrigin && d.fresh && !box.projected && box.id!==this.dragOrigin.node.id &&
+                !this.active.members?.some(n=>n.id===box.id)) {
+                const n=d.index.byId.get(box.id);
+                const span=joinRuns(d.index,d.paper.maps,this.dragOrigin.node,n);
+                if (span) {
+                    const anchor=span.buffer.visible(this.dragOrigin.raw);
+                    const target=span.boxes.find(b=>b.id===box.id && b.page===point.page && b.y===box.y);
+                    if (target) {
+                        this.dragStart=anchor;
+                        this.expand(span,anchor,caretAt(target,x));
+                        return;
+                    }
+                }
+            }
             const rows=this.active.rows.filter(r=>r.page===point.page);
             if (!rows.length) return;
             const distance=b=>Math.abs(b.y-point.y)*10+Math.max(0,b.x-point.x,point.x-b.x-b.w);
@@ -243,7 +284,7 @@ export class EditingInput {
         }
         this.finishComposition();
         const at=box?.points?caretAt(box,x):null;
-        if (box?.id && this.active?.node.id===box.id && this.active.node.path===box.path) {
+        if (box?.id && this.active?.node.id===box.id && this.active.node.path===box.path && (!this.active.members || box.projected)) {
             this.dragStart=event.shiftKey?(this.field.selectionDirection==='backward'?this.field.selectionEnd:this.field.selectionStart):at;
             this.field.focus(noScroll);
             range(this.field,this.dragStart,at);
@@ -252,6 +293,7 @@ export class EditingInput {
             if (!box || !this.active || this.active.node.id!==box.id) return;
             this.dragStart=at;
         }
+        this.dragOrigin={node:this.active.node,raw:this.active.buffer.offsets[this.dragStart]};
         const now=performance.now();
         const click=this.lastClick;
         const count=click && now-click.time<430 && box.id===click.id && Math.abs(click.x-x)<4?click.count+1:1;
@@ -263,9 +305,27 @@ export class EditingInput {
         this.draw();
     }
     move(e) {
-        if (this.composing || e.isComposing || !this.active || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (this.composing || e.isComposing || !this.active || e.altKey) return;
         const {field,active}=this;
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='a' && this.desk.fresh) {
+            const span=paragraphSpan(this.desk.index,this.desk.paper.maps,active.node);
+            if (span) {
+                e.preventDefault();this.expand(span,0,span.buffer.value.length);
+            }
+            return;
+        }
+        if (e.ctrlKey || e.metaKey) return;
         const pos=activeEnd(field),rows=active.rows;
+        if (this.desk.fresh && !active.members && field.selectionStart===field.selectionEnd &&
+            ((e.key==='Backspace' && pos===0)||(e.key==='Delete' && pos===field.value.length))) {
+            const merge=mergeParagraphs(this.desk.index,active.node,e.key==='Backspace');
+            if (merge) {
+                e.preventDefault();
+                this.desk.commit([merge],'合并段落',{beforeSelection:this.selection(),
+                    afterSelection:{path:merge.path,start:merge.start,end:merge.start,side:'text'}});
+                return;
+            }
+        }
         if ((e.key==='ArrowLeft' && pos===0 || e.key==='ArrowRight' && pos===field.value.length) &&
             field.selectionStart===field.selectionEnd && !e.shiftKey) {
             if (this.desk.adjacent(e.key==='ArrowLeft'?-1:1)) e.preventDefault();
@@ -291,6 +351,17 @@ export class EditingInput {
         const {buffer,node,revision}=a;
         const text=this.desk.model.get(buffer.path).text;
         const sel=this.selection();
+        if (a.members) {
+            if (a.modified || !this.desk.fresh) throw new Error('跨格式修改后请等待排版确认');
+            const changes=buffer.format(text,this.field.selectionStart,this.field.selectionEnd,name);
+            const first=changes[0];
+            if (!first) return;
+            const delta=first.replacement.startsWith('\\'+name+'{')?name.length+2:0;
+            const start=first.start+delta;
+            this.desk.commit(changes,'设置跨格式选区',{revision,beforeSelection:sel,
+                afterSelection:{path:sel.path,start,end:start,side:'text'}});
+            return;
+        }
         const styles=(node.styles||[]).map(style=>{
             const delta=buffer.end-node.end;
             return {...style,b:style.b+delta,end:style.end+delta};
@@ -303,6 +374,7 @@ export class EditingInput {
     insert(replacement,title) {
         const a=this.active;
         if (!a) throw new Error('请先在 PDF 里定位文字光标');
+        if (a.members) throw new Error('请先在单个格式范围内定位插入点');
         const sel=this.selection();
         const edit=patch(sel.path,this.desk.model.get(sel.path).text,sel.start,sel.end,replacement);
         this.desk.commit([edit],title,{revision:a.revision,beforeSelection:sel,

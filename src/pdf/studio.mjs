@@ -7,6 +7,7 @@ import {makeSnapshot,remember,restoreChanges,optimize} from './report.mjs';
 import {buildIndex,isRun} from './index.mjs';
 import {nodePatch,minimalChange,RunBuffer} from './edits.mjs';
 import {rowAt,cursorX,selectionRects} from './reflow.mjs';
+import {joinRuns} from './spans.mjs';
 import {linesOf} from './syntax.mjs';
 
 const delay=520;
@@ -491,6 +492,14 @@ export class PDFStudio {
             else if (target?.side==='text' && isRun(node) && anchor) {
                 const run=new RunBuffer(next.index.files.get(node.path),node.start,node.end);
                 this.choose(node,{at:run.visible(target.start),end:run.visible(target.end),open:false});
+                if (target.end>node.end) {
+                    const last=next.index.find(target.path,target.end-1);
+                    const span=joinRuns(next.index,next.maps,node,last);
+                    if (span) {
+                        const from=span.buffer.visible(target.start),to=span.buffer.visible(target.end);
+                        this.input.expand(span,target.backward?to:from,target.backward?from:to);
+                    }
+                }
                 this.input.draw(true);
             } else if (target?.side==='object' && node && this.tab!=='Source') {
                 this.draw();
