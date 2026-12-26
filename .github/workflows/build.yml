@@ -17,22 +17,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: JS 语法检查
-        shell: pwsh
-        run: |
-          foreach ($file in (Get-ChildItem -File -Path 'src/js/*.js', 'src/pdf/*.mjs', 'vendor/mathlive/mathlive.min.js', 'server/*.mjs', 'scripts/*.mjs')) {
-            node --check $file.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - name: 冒烟检查
-        run: node tests/smoke.mjs
-
-      - name: 编辑、编译服务与预览回归测试
-        run: node --test
-
-      - name: 文字替换、跨文件撤销与表格保真检查
-        run: node scripts/check-pdf-preservation.mjs
+      - name: 验证待发布的同一提交
+        run: node scripts/verify.mjs
 
       # 工具链由用户自行安装，不将第三方引擎二进制打入源码包。
       - name: 打包项目为 zip

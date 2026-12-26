@@ -190,26 +190,13 @@ Tectonic 首次编译会按需联网下载宏包和字体支持文件，之后�
 
 ## 开发与验证
 
-Node.js 22+，无需安装 npm 包：
+使用 Node.js 22 或更高版本，在仓库根目录执行与 CI 相同的语法、冒烟、回归和源码保真检查。无需安装 npm 包。
 
 ```bash
-node --check src/js/main.js
-node --check src/js/workspace.js
-node --check src/js/project-model.js
-node --check src/js/project-archive.js
-node --check src/js/preview.js
-node --check src/js/visual-math.js
-node --check src/js/visual-references.js
-node --check src/js/visual-references-ui.js
-node --check vendor/mathlive/mathlive.min.js
-node --check server/compiler.mjs
-node --check server/pdf-preview.mjs
-node --check server/server.mjs
-node tests/smoke.mjs
-node --test
+node scripts/verify.mjs
 ```
 
-测试覆盖源码往返、HTML 注入、草稿迁移、多文件历史、引用索引、PostScript/资源字节、ZIP 完整性、编译进程与本地服务边界、取消/过期结果及实际界面事件。新增回归覆盖公式/引用展示变化不改写原文、只修改选中的引用命令、数学分隔符与环境及标签保留、旧草稿快照迁移、可视化引用交互，以及本机服务的公式脚本/字体白名单。常规测试通过模拟引擎验证流程，无需安装工具链；DOM 测试使用最小模型，不代表真实浏览器布局或实际引擎排版验证。
+测试覆盖源码往返、HTML 注入、草稿迁移、多文件历史、引用索引、PostScript/资源字节、ZIP 完整性、编译进程与本地服务边界、取消/过期结果及实际界面事件。新增回归覆盖公式/引用展示变化不改写原文、只修改选中的引用命令、数学分隔符与环境及标签保留、旧草稿快照迁移、可视化引用交互，以及本机服务的公式脚本/字体白名单。缺少 XeLaTeX 时，实编用例会标记为跳过，模拟引擎测试仍可运行。浏览器布局另有独立验收脚本。
 
 MathLive 的本地脚本、样式、字体和许可位于 `vendor/mathlive/`；[manifest.json](vendor/mathlive/manifest.json) 记录固定版本、下载来源、包完整性及每个文件的 SHA-256。编辑器从本地资源加载它们，不依赖 CDN。
 
@@ -254,7 +241,7 @@ CI 检查 `main` / `dev` 的推送与 PR；部署和发布都在检查通过后�
 
 ## 参与贡献
 
-欢迎提交 Issue 和 Pull Request。报告问题时请写明版本号、操作系统与浏览器版本、复现步骤，以及编译日志或控制台报错；涉及代码改动前，建议先开 Issue 说明场景，避免重复工作。提交 PR 前运行 `node tests/smoke.mjs` 与 `node --test`，并在描述中写明验证方式。提交 PR 即表示同意按本仓库许可分发你的贡献。
+欢迎提交 Issue 和 Pull Request。报告问题时请写明版本号、操作系统与浏览器版本、复现步骤，以及编译日志或控制台报错；涉及代码改动前，建议先开 Issue 说明场景，避免重复工作。提交 PR 前运行 `node scripts/verify.mjs`，并在描述中写明验证方式。提交 PR 即表示同意按本仓库许可分发你的贡献。
 
 ## 版本历史
 

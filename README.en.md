@@ -188,26 +188,13 @@ The encoding button in the status bar explicitly switches UTF-8 / Latin-1. Chara
 
 ## Development
 
-Node.js 22+, no npm installation:
+Run the same syntax, smoke, regression and source preservation checks as CI with Node.js 22 or later. No npm packages are required.
 
 ```bash
-node --check src/js/main.js
-node --check src/js/workspace.js
-node --check src/js/project-model.js
-node --check src/js/project-archive.js
-node --check src/js/preview.js
-node --check src/js/visual-math.js
-node --check src/js/visual-references.js
-node --check src/js/visual-references-ui.js
-node --check vendor/mathlive/mathlive.min.js
-node --check server/compiler.mjs
-node --check server/pdf-preview.mjs
-node --check server/server.mjs
-node tests/smoke.mjs
-node --test
+node scripts/verify.mjs
 ```
 
-Tests cover source round-trips, HTML injection, draft migration, multi-file history, reference indexes, PostScript/resource bytes, ZIP integrity, compiler processes and service boundaries, cancellation and stale results, and real UI event handlers. New regressions cover display-only formula/reference changes preserving source, edits confined to the selected reference command, math delimiters, environments and labels, legacy draft snapshot migration, visual reference interactions, and the local server's script/font allowlist. Regular tests use simulated engines and do not need the toolchain. The minimal DOM model does not verify browser layout or actual TeX/PS typesetting.
+Tests cover source round-trips, HTML injection, draft migration, multi-file history, reference indexes, PostScript/resource bytes, ZIP integrity, compiler processes and service boundaries, cancellation and stale results, and real UI event handlers. New regressions cover display-only formula/reference changes preserving source, edits confined to the selected reference command, math delimiters, environments and labels, legacy draft snapshot migration, visual reference interactions, and the local server's script/font allowlist. Tests using XeLaTeX are skipped when the engine is unavailable. Simulated engine tests still run. Browser layout is checked separately.
 
 The pinned MathLive scripts, styles, fonts and license are in `vendor/mathlive/`. Its [manifest.json](vendor/mathlive/manifest.json) records the version, download source, package integrity and each file's SHA-256. These assets load locally without a CDN.
 
@@ -252,7 +239,7 @@ The static page depends only on `index.html`, `src/` and `vendor/`; `server/`, `
 
 ## Contributing
 
-Issues and pull requests are welcome. When reporting a problem, include the version, operating system and browser version, reproduction steps, and the compilation log or console errors. For code changes, open an issue first to describe the scenario and avoid duplicate work. Before submitting a PR, run `node tests/smoke.mjs` and `node --test`, and describe your verification in the PR. Submitting a PR means you agree to distribute your contribution under this repository's license.
+Issues and pull requests are welcome. When reporting a problem, include the version, operating system and browser version, reproduction steps, and the compilation log or console errors. For code changes, open an issue first to describe the scenario and avoid duplicate work. Before submitting a PR, run `node scripts/verify.mjs`, and describe your verification in the PR. Submitting a PR means you agree to distribute your contribution under this repository's license.
 
 ## Version history
 

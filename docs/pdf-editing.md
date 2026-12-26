@@ -69,14 +69,12 @@
 ## 验证
 
 ```bash
-node tests/smoke.mjs
-node --test
-node scripts/check-pdf-preservation.mjs
+node scripts/verify.mjs
 node scripts/pack-examples.mjs
 node scripts/check-pdf-browser.mjs --evidence
 ```
 
-前四项使用 Node.js 自带工具。`check-pdf-preservation.mjs` 用固定随机种子检查 12,000 次区间替换、4,000 次多文件编辑与历史操作、300 次行列修改。
+前两项使用 Node.js 自带工具。`verify.mjs` 依次检查语法、运行冒烟与回归测试，最后用固定随机种子检查 12,000 次区间替换、4,000 次多文件编辑与历史操作、300 次行列修改。缺少 XeLaTeX 时，依赖真实引擎的测试会标记为跳过。
 
 最后一项需要在 Node 的模块查找路径中提供 Playwright，并提供 Chromium、XeLaTeX、`ctex`、`tikz` 和相应字体。Windows 默认使用 Edge，其他平台默认使用 Playwright 的 Chromium。可用 `PDF_BROWSER` 指定已安装的浏览器通道。浏览器脚本启动独立临时配置与回环服务，拦截工作台发出的外部网络请求。`--case=typing,macros` 可单跑指定场景，截图写入 `test-results/pdf-browser/`。
 
