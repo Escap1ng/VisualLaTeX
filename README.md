@@ -28,6 +28,7 @@
 <p align="center">
   <a href="#概览">概览</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#pdf-直编">PDF 直编</a> ·
   <a href="#能力">能力</a> ·
   <a href="#开发与验证">开发</a> ·
   <a href="#参与贡献">参与贡献</a> ·
@@ -60,13 +61,24 @@ VisualLaTeX Studio 面向已有 LaTeX 文档：导入后直接修改文字、标
 | 运行方式 | 打开或启动 | 可用功能 |
 | --- | --- | --- |
 | 静态页面 | 双击 `index.html`，或访问 GitHub Pages | 可视化与源码编辑、多文件项目、导入导出、本机草稿；不编译 |
-| 本地服务 | `node server/server.mjs`，或 Windows 的 `scripts/start.ps1` | 静态页面的全部功能，另加 LaTeX / PostScript 编译、PDF 预览与导出 |
+| 本地服务 | `node server/server.mjs`，或在 Windows 双击 `Start.cmd` | 静态页面的全部功能，另加 PDF 直编、编译、预览与导出 |
 
 只想编辑时双击 `index.html`；需要编译、预览或导出 PDF 时按下文启动本地服务。
 
 ### Windows
 
-安装 [Node.js 22 或更新版本](https://nodejs.org/en/download)，解压源码包，在该目录打开 PowerShell：
+安装 [Node.js 22 或更新版本](https://nodejs.org/en/download)，解压源码包。已有 XeLaTeX 时可直接双击 `Start.cmd`。双击后保持终端运行，按 Ctrl+C 停止。若默认端口被占用，启动器会提示另用临时端口。
+
+**中文 PDF 直编**推荐 XeLaTeX。没有本机发行版时，在源码目录用 PowerShell 执行以下命令，首次安装需要联网。
+
+```powershell
+.\scripts\setup-xelatex.ps1
+.\Start.cmd
+```
+
+脚本校验并解压 Windows 版 TinyTeX 和[固定版本的中文支持包](scripts/chinese-packages.json)，写入项目的 `.tools/TinyTeX`。可改用已有 TeX Live。PDF 直编通过内置 PDF.js 显示页面，无需 Ghostscript。
+
+若要使用 Tectonic 和 Ghostscript 的组合，可选用原有的安装流程。
 
 ```powershell
 .\scripts\setup-windows.ps1
@@ -97,7 +109,7 @@ Tectonic 首次编译会按需联网下载宏包和字体支持文件，之后�
 2. 从左侧选择 `main.tex` 等完整 LaTeX 文档，在「可视化编辑」中修改文字、标题和格式；单击公式、引用或标签直接编辑。自定义宏和复杂结构可切换到「源码编辑」修改，再返回可视化继续写作。
 3. 用「下载文件」导出当前文件，或用「导出 ZIP」保存整个项目及资源。
 4. 选择编译目标：LaTeX 使用完整的主文档，PostScript 使用 `.ps` / `.eps` 文件，点击编译/渲染或按 Ctrl/Cmd+Enter。
-5. 在预览区检查生成的 PDF，使用「导出 PDF」保存结果。PDF 预览只显示排版结果，修改内容仍在编辑区完成。编译失败可查看日志，也可取消运行中的任务。
+5. 在预览区检查生成的 PDF。LaTeX 项目可以点「在 PDF 上编辑」进入直编，或点「导出 PDF」保存结果。编译失败可查看日志，也可取消运行中的任务。
 
 修改源码后，旧 PDF 会标记为过期；导出会先编译当前内容，避免将旧结果误当成最新版本。编译失败时保留上次预览，项目源码保持可编辑。
 
@@ -106,6 +118,18 @@ Tectonic 首次编译会按需联网下载宏包和字体支持文件，之后�
 `file://` 和 GitHub Pages 的静态版本只提供编辑，不执行编译。浏览器草稿按来源隔离；从旧离线页面切到本地服务前，请先导出 ZIP，再在本地服务中打开。
 
 打开文件夹或项目包会在确认后替换当前项目；添加文件会保留已有文件，并自动为重名文件另起名称。源码中已有的 `\input`、图片路径和引用键不会因重命名文件而自动重写。
+
+## PDF 直编
+
+从本机服务打开**可信的 LaTeX 项目**，选好主文件，点「PDF 直编」。可以直接点击纸面文字输入、拖选设粗体、点公式打开 MathLive、点引用查看目标，或拉动图片右下角调宽。右侧「源码」显示原文件，选中源码后点「定位到 PDF」即可反查。
+
+![在编译后的中文论文上检查第三个相同数值的宏来源](screenshots/pdf-macro.png)
+
+同一个 `93.2%` 可能来自正文、宏调用或宏别名。点上图第三处，选择「仅改此处」会展开本次调用，选择「修改宏定义」会影响共用该定义的调用。两种操作均可撤销。不能唯一确认来源的内容仍可从源码编辑。
+
+键入时立即显示临时文字。停顿后自动排版，「已完整编译」才代表当前源码的完整输出。导出会等待当前版本完整编译成功。此模式依赖原始 LaTeX 工程，单独的成品 PDF 缺少可写回的项目源码。
+
+用 `node scripts/pack-examples.mjs` 生成两份可直接在「打开项目」导入的 ZIP。详见[操作说明、支持边界和测试方法](docs/pdf-editing.md)。
 
 ## 能力
 
@@ -126,6 +150,7 @@ Tectonic 首次编译会按需联网下载宏包和字体支持文件，之后�
 | LaTeX 编译 | 仅本地服务：Tectonic 或 XeLaTeX，带项目文件与资源、引用及参考文献处理 |
 | PostScript 渲染 | 仅本地服务：Ghostscript 将 PS/EPS 转为 PDF；EPS 按 BoundingBox 裁切 |
 | PDF 预览与导出 | 仅本地服务：编译目标选择、取消、错误日志、旧结果标记及当前版本导出 |
+| PDF 直编 | 正文与格式、标题、公式、宏、引用和跨文件标签、表格、图宽和浮动位置、简单 TikZ 坐标、排版快照及试排 |
 
 可视化引用使用项目中的章节标题、标签键和 BibTeX 作者、标题、年份等元数据帮助识别目标，不将这些提示当作编译后的引用编号或页码。最终引用编号、文献样式和公式排版以编译生成的 PDF 为准。
 
@@ -157,7 +182,7 @@ Tectonic 首次编译会按需联网下载宏包和字体支持文件，之后�
 - **草稿与备份**：浏览器自动保存容量由浏览器决定，可能小于项目导入上限。大项目请使用「导出 ZIP」备份；撤销历史仅保留在当前会话。
 - **源码保真**：UTF-8 BOM、原始换行和未编辑的 LaTeX 源码块会被保留。可视化改动的区段会重新生成 LaTeX。
 - **ZIP 元数据**：项目名称、主文件和当前文件记录在 ZIP 注释中，不占用或覆盖用户文件名；第三方重新打包可能移除这些设置，但源码和资源仍可导入。
-- **编译**：显式操作，默认最长 180 秒；初次下载宏包可能较慢。修复错误后可重新编译，日志包含引擎报告的文件名和行号。
+- **编译**在工作台手动触发。PDF 直编默认开启自动排版，随时可以关闭。默认超时为 180 秒，可在日志中检查引擎报告的文件名和行号。
 - **工具链**：Tectonic 提供 TeX/BibTeX 自动多遍处理；BibLaTeX/Biber 项目应使用安装了 Biber 的 XeLaTeX 工具链。中文及自定义字体需在工具链中可用。需要 shell-escape 的宏包（例如部分 minted 工作流）不受支持。
 - **字体**：Tectonic 0.17.0 使用默认 ctex/Fandol 字体时，样例 PDF 的中文外观正常，但复制或文本提取的字符映射异常。Windows 上有对应系统字体时，可在文档中显式使用 `\usepackage[UTF8,fontset=windows]{ctex}`；该设置已在此 Windows 样例验证复制正常。应用不会自动修改项目的字体设置，其他平台和字体组合需自行核验。
 - **服务边界**：服务仅绑定本机回环地址，检查 Host、Origin 和会话令牌；临时项目目录在任务结束后清理。Tectonic 使用 `--untrusted`，XeLaTeX 关闭 shell-escape，Ghostscript 使用 `SAFER`。这些选项**不是操作系统沙箱**，请编译可信的本机项目，不要将此服务改成公网编译服务。
@@ -188,7 +213,7 @@ node --test
 
 MathLive 的本地脚本、样式、字体和许可位于 `vendor/mathlive/`；[manifest.json](vendor/mathlive/manifest.json) 记录固定版本、下载来源、包完整性及每个文件的 SHA-256。编辑器从本地资源加载它们，不依赖 CDN。
 
-真实浏览器验收步骤见 [浏览器验收清单](tests/browser-acceptance.md)。本次真实工具链验证使用 Tectonic 和 Ghostscript；XeLaTeX 分支尚未在真实发行版中验证。
+手动验收见[浏览器验收清单](tests/browser-acceptance.md)。PDF 直编增加了独立的 [Chromium 与 XeLaTeX 验收脚本](scripts/check-pdf-browser.mjs)。运行脚本需要额外的 Playwright 和浏览器，详见[验证步骤](docs/pdf-editing.md#验证)。
 
 CI 检查 `main` / `dev` 的推送与 PR；部署和发布都在检查通过后执行。
 
@@ -207,6 +232,9 @@ CI 检查 `main` / `dev` 的推送与 PR；部署和发布都在检查通过后�
 | `src/js/visual-references.js` | 引用语义与索引 |
 | `src/js/visual-references-ui.js` | 引用编辑窗口 |
 | `src/js/preview.js` | 编译状态、PDF 预览与导出 |
+| `src/pdf/`、`src/css/pdf-desk.css` | 纸面交互、来源映射、区间编辑与排版检查 |
+| `server/sync-map.mjs`、`server/incremental.mjs` | 解析 SyncTeX、引用与诊断，管理增量预览 |
+| `examples/` | 中文多文件论文和图宽试排工程 |
 | `src/css/style.css` | LaTeX 文档基础排版 |
 | `src/css/workspace.css` | 文件工作台与编辑区 |
 | `src/css/preview.css` | PDF 预览与编译工具栏 |
@@ -247,3 +275,5 @@ CI 检查 `main` / `dev` 的推送与 PR；部署和发布都在检查通过后�
 ## 许可
 
 项目代码沿用 [Apache-2.0](LICENSE)。VisualLaTeX 由 Escap1ng 开发，Studio 在其基础上扩展。内置 MathLive 0.111.1 使用 [MIT 许可](vendor/mathlive/LICENSE.txt)，随源码包保留其许可声明。
+
+内置 PDF.js 5.6.205 使用 [Apache-2.0](vendor/pdfjs/LICENSE)。[资源清单](vendor/pdfjs/manifest.json)记录各文件校验值，随附字体、字符映射表和解码器保留各自许可。

@@ -38,8 +38,8 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $name = "VisualLaTeX-$tag"
           New-Item -ItemType Directory -Path $name -Force | Out-Null
-          Copy-Item index.html, LICENSE, README.md, README.en.md -Destination $name
-          Copy-Item src, server, scripts, vendor, screenshots, tests, examples, assets -Destination $name -Recurse
+          Copy-Item index.html, LICENSE, README.md, README.en.md, Start.cmd -Destination $name
+          Copy-Item src, server, scripts, vendor, screenshots, tests, examples, assets, docs -Destination $name -Recurse
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
       - name: 发布到 GitHub Release
