@@ -29,6 +29,20 @@ test('recognizes LaTeX, BibTeX and PostScript extensions without changing filena
     assert.equal(ProjectModel.language('notes.md'), 'text');
 });
 
+test('binary validation handles a multi-megabyte figure and still rejects bad padding', () => {
+    const image = Buffer.alloc(8 * 1024 * 1024, 21);
+    const load = base64 => new ProjectModel({files: [{path: 'large.png', kind: 'binary', base64}]});
+    const encoded = image.toString('base64');
+    const model = load(encoded);
+    assert.equal(model.totalBytes, image.length);
+    assert.equal(model.get().base64, encoded);
+    for (const invalid of ['A', 'AAA', 'AA=', 'AA=A', 'A===', '====', 'AA==AA==', ' A==', 'AAA\n',
+        encoded.slice(0, -4) + 'A!==']) assert.throws(() => load(invalid), /Base64/);
+    for (const [value, size] of [['', 0], ['AA==', 1], ['AAA=', 2], ['AAAA', 3]]) {
+        assert.equal(load(value).totalBytes, size);
+    }
+});
+
 test('binary resources retain exact base64 through project serialization', () => {
     const binary = {path: 'images/picture.png', kind: 'binary', base64: 'AP9BQgo='};
     const model = ProjectModel.deserialize(new ProjectModel({files: [binary]}).serialize());

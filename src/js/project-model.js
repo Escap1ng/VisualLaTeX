@@ -60,7 +60,9 @@
         const path = validatePath(input.path);
         if (input.kind === 'binary') {
             const base64 = input.base64;
-            if (typeof base64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) {
+            // A repeated four-character group can exhaust V8's regexp stack
+            // on a valid figure. Check its length and alphabet independently.
+            if (typeof base64 !== 'string' || base64.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
                 throw new Error('二进制文件的 Base64 内容无效：' + path);
             }
             const size = base64.length / 4 * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
