@@ -76,6 +76,25 @@ test('visual editor modules and bundled math fonts have usable MIME types withou
     }
 });
 
+test('PDF worker and maps are offline, only the authenticated job can return layout data', async t => {
+    const layout = {paths:['main.tex'],pages:{1:[['g',0,2,22,23,0,0,0]]}};
+    const f = await fixture(t,{compiler:async()=>({pdf:PDF,layout})});
+    for (const file of ['build/pdf.min.mjs','build/pdf.worker.min.mjs','cmaps/Adobe-GB1-UCS2.bcmap',
+        'standard_fonts/FoxitSerif.pfb','wasm/openjpeg.wasm']) {
+        const res = await fetch(f.url+'/vendor/pdfjs/'+file,{method:'HEAD'});
+        assert.equal(res.status,200,file);
+        if (file.endsWith('.mjs')) assert.match(res.headers.get('content-type'),/javascript/);
+    }
+    for (const file of ['manifest.json','LICENSE','build/pdf.sandbox.min.mjs','../server/server.mjs']) {
+        assert.equal((await fetch(f.url+'/vendor/pdfjs/'+file)).status,404);
+    }
+    const {id} = await (await f.compile()).json();
+    assert.equal((await f.completed(id)).hasLayout,true);
+    const endpoint = '/api/jobs/'+id+'/layout';
+    assert.equal((await fetch(f.url+endpoint)).status,403);
+    assert.deepEqual(await (await f.call(endpoint)).json(),layout);
+});
+
 test('cross-origin requests, DNS-rebinding hosts and missing tokens cannot invoke compilers', async t => {
     const f = await fixture(t);
     assert.equal((await fetch(f.url + '/api/status', {headers: {Origin: 'https://evil.example'}})).status, 403);

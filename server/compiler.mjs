@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import '../src/js/project-model.js';
+import {collectLayout, sidecars} from './sync-map.mjs';
 
 const ProjectModel = globalThis.ProjectModel;
 const MAX_LOG_BYTES = 512 * 1024;
@@ -193,6 +194,7 @@ export async function compileProject(project, options = {}) {
     const outputDirectory = path.join(jobDirectory, 'output');
     const mainFile = path.resolve(sourceDirectory, validated.mainPath);
     const cwd = path.dirname(mainFile);
+    const auxPaths = [];
     const abort = new AbortController();
     const forwardAbort = () => abort.abort(new CompilationError('已取消编译', 'CANCELLED'));
     signal?.addEventListener('abort', forwardAbort, {once: true});
@@ -211,9 +213,13 @@ export async function compileProject(project, options = {}) {
     // Avoid inherited options that could silently change Ghostscript safety or output.
     delete env.GS_OPTIONS;
     let log = '';
+    let lastPass = '';
+    let passes = 0;
+    const started = Date.now();
     const run = async (command, args, workingDirectory = cwd, extraEnv = {}) => {
         if (abort.signal.aborted) throw abort.signal.reason;
         const result = await runner(command, args, {cwd: workingDirectory, env: {...env, ...extraEnv}, signal: abort.signal, outputDirectory, sourceDirectory});
+        if (command === engine.executable) { lastPass = result.log || ''; passes++; }
         log = boundedLog(log + '\n[' + path.basename(command) + ']\n' + (result.log || ''));
         if (abort.signal.aborted) throw abort.signal.reason;
         if (result.code !== 0) throw new CompilationError('编译失败，请查看日志中的文件名、行号和错误信息', 'COMPILE_FAILED');
@@ -227,6 +233,14 @@ export async function compileProject(project, options = {}) {
             if (!target.startsWith(sourceDirectory + path.sep)) throw new CompilationError('文件路径越出项目', 'INVALID_PATH');
             await mkdir(path.dirname(target), {recursive: true});
             await writeFile(target, fileBytes(file), {flag: 'wx'});
+            // \include{chapters/name} writes a separate .aux below outdir.
+            if (kind === 'latex' && file.kind === 'text' && /\.tex$/i.test(file.path) && target !== mainFile) {
+                const rel = path.relative(cwd,target).split(path.sep).join('/');
+                if (rel && !rel.startsWith('../') && !path.isAbsolute(rel)) {
+                    auxPaths.push(rel.replace(/\.tex$/i,'.aux'));
+                    await mkdir(path.join(outputDirectory,path.dirname(rel)),{recursive:true});
+                }
+            }
         }
         let output;
         if (kind === 'postscript') {
@@ -255,7 +269,7 @@ export async function compileProject(project, options = {}) {
         } else if (engine.engine === 'tectonic') {
             output = path.join(outputDirectory, path.parse(mainFile).name + '.pdf');
             let tectonicError;
-            try { await run(engine.executable, ['-X', 'compile', '--untrusted', '--keep-logs', '--keep-intermediates', '--outdir', outputDirectory, mainFile]); }
+            try { await run(engine.executable, ['-X', 'compile', '--untrusted', '--synctex', '--keep-logs', '--keep-intermediates', '--outdir', outputDirectory, mainFile]); }
             catch (error) { tectonicError = error; }
             const bcf = await access(path.join(outputDirectory, path.parse(mainFile).name + '.bcf')).then(() => true, () => false);
             if (bcf || /note: Running external tool biber\b/.test(log)) {
@@ -266,7 +280,7 @@ export async function compileProject(project, options = {}) {
             output = path.join(outputDirectory, 'visual-workspace.pdf');
             // Older TeX Live rejects absolute inputs with openin_any=p. The ./ prefix also keeps leading dashes literal.
             const input = './' + path.basename(mainFile);
-            const args = ['-no-shell-escape', '-no-parse-first-line', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
+            const args = ['-no-shell-escape', '-no-parse-first-line', '-synctex=1', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                 '-jobname=visual-workspace', '-output-directory=' + outputDirectory, input];
             await run(engine.executable, args);
             const aux = await readFile(path.join(outputDirectory, 'visual-workspace.aux'), 'utf8').catch(() => '');
@@ -292,8 +306,17 @@ export async function compileProject(project, options = {}) {
             throw error;
         });
         if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new CompilationError('引擎返回的文件不是有效 PDF', 'INVALID_OUTPUT');
-        log = boundedLog(log + await savedLog(outputDirectory));
-        return {pdf, log, engine: engine.label || engine.engine, mainPath: validated.mainPath};
+        const finalLogs = await savedLog(outputDirectory);
+        log = boundedLog(log + finalLogs);
+        let layout;
+        if (kind === 'latex') {
+            const basename = engine.engine === 'xelatex' ? 'visual-workspace' : path.parse(mainFile).name;
+            const aux = await sidecars(outputDirectory,basename,auxPaths);
+            layout = await collectLayout({directory:outputDirectory, basename, cwd, sourceDirectory, files:validated.files,
+                aux, log:lastPass + '\n' + finalLogs});
+            layout.build = {mode:'full',passes,elapsedMs:Date.now()-started};
+        }
+        return {pdf, log, layout, engine: engine.label || engine.engine, mainPath: validated.mainPath};
     } catch (error) {
         log = boundedLog(log + (error.log || '') + await savedLog(outputDirectory));
         const reason = abort.signal.aborted ? abort.signal.reason : error;
