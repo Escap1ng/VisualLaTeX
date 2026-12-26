@@ -202,6 +202,7 @@ export function scanFile({path,text},fragment=false) {
                         next.hidden=scope.hidden && !['title','author','date'].includes(name);
                         next.role=/caption/.test(name)?'caption':'heading';
                         next.heading=name;
+                        next.headingCommand={name,start:cmd.start,end:cmd.start+1+name.length};
                         next.container=++scopeCounter;
                     }
                     if (STYLE.test(name)) {
@@ -322,7 +323,7 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         const list=byPath.get(path)||[];
         let best=null, distance=Infinity;
         for (const node of list) {
-            const d=Math.max(node.start-offset,offset-node.end,0);
+            const d=node.end===offset && node.start<offset ? 0.5:Math.max(node.start-offset,offset-node.end,0);
             if (d<distance || (d===distance && node.end-node.start<best.end-best.start)) {distance=d;best=node;}
         }
         return best;

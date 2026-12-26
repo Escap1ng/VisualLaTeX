@@ -99,6 +99,12 @@ export function changeWidth(index,node,fraction) {
     if (canInsert) return nodePatch(index,node,'[width='+fractionText(fraction)+'\\linewidth]',file.start,file.start);
     throw new Error('图片使用了组合尺寸或变换，请在源码中调整');
 }
+const levels=['part','chapter','section','subsection','subsubsection','paragraph','subparagraph'];
+export function changeHeading(index,node,level) {
+    const current=node.headingCommand;
+    if (!levels.includes(level)||!current||!levels.includes(current.name)) throw new Error('该标题不支持切换层级');
+    return nodePatch(index,node,'\\'+level,current.start,current.end);
+}
 export function changePlacement(index,node,value) {
     if (!/^(?:!?[htbp]+!?|H|)$/.test(value)) throw new Error('无效的浮动位置');
     const p=node.placement;

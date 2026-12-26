@@ -129,7 +129,7 @@ function putRun(stream,maps,entry,chosen) {
         box.h=bottom-box.top;
         box.w=Math.max(box.w,g.x+g.w-box.x);
         box.to=b;
-        box.points.push({x:g.x,end:g.x+g.w,a,b});
+        box.points.push({x:g.x,end:g.x+g.w,a,b,str:g.str});
     }
     flush();
 }

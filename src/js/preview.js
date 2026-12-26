@@ -293,7 +293,7 @@
                         if (blob.size === 0) throw new Error('编译器没有生成 PDF 内容。');
                         const url = this.urls.createObjectURL(new Blob([blob], {type: 'application/pdf'}));
                         if (this.result) this.urls.revokeObjectURL(this.result.url);
-                        this.result = {url, key: snapshot, jobId: job.id, mainPath: request.mainPath, engine: progress.engine || '', size: blob.size};
+                        this.result = {url, blob, key: snapshot, jobId: job.id, mainPath: request.mainPath, engine: progress.engine || '', size: blob.size};
                         this.stale = false;
                         this.phase = 'succeeded';
                         this.message = request.mainPath + ' · PDF 已更新';
@@ -393,6 +393,12 @@
         function render() {
             const kind = kindForFile(app.model.get($('compileTarget').value));
             const engine = controller.engines[kind];
+            for (const id of ['modePdf','btnEditPreview']) {
+                const entry=$(id);
+                if (!entry) continue;
+                entry.disabled=controller.busy || kind!=='latex';
+                entry.title=kind!=='latex'?'请选择 LaTeX 编译目标':'在 PDF 上编辑 '+$('compileTarget').value+'，自动编译本机可信项目';
+            }
             $('btnCompile').disabled = controller.busy || !controller.token || !kind;
             $('btnCompile').textContent = kind === 'postscript' ? '渲染预览' : '编译预览';
             $('btnCancelCompile').hidden = !controller.busy;
@@ -464,6 +470,27 @@
             $(app.mode === 'visual' ? 'editorArea' : 'sourceArea').focus();
         });
         $('btnCompile').addEventListener('click', () => { showPreview(); controller.compile(); });
+        async function directPdf() {
+            if (app.pdfActive || app.openingPdf || controller.busy) return;
+            if (!controller.token || !controller.engines.latex?.available) {
+                showPreview();
+                controller.message='PDF 直编需要本机服务和 LaTeX 引擎。请从项目启动脚本打开，然后重新检测。';
+                render();return;
+            }
+            app.openingPdf=true;
+            try {
+                const {startStudio}=await import('../pdf/studio.mjs');
+                const request=controller.getRequest();
+                if (request.kind!=='latex' || controller.busy) return;
+                showPreview(false);
+                await startStudio(app,controller,request);
+            } catch (error) {
+                controller.message='打开 PDF 直编失败，'+error.message;
+                showPreview(); render();
+            } finally {app.openingPdf=false;}
+        }
+        $('modePdf')?.addEventListener('click',directPdf);
+        $('btnEditPreview')?.addEventListener('click',directPdf);
         $('btnCancelCompile').addEventListener('click', () => controller.cancel());
         $('btnExportPdf').addEventListener('click', () => { showPreview(); controller.exportPdf(); });
         $('btnCompilerRetry').addEventListener('click', () => controller.connect());
@@ -471,7 +498,7 @@
         $('btnNextPage').addEventListener('click', () => { controller.previewTask = controller.loadPage(controller.preview.page + 1); });
         $('btnRetryPage').addEventListener('click', () => { controller.previewTask = controller.retryPreview(); });
         document.addEventListener('keydown', event => {
-            if (event.defaultPrevented || event.target?.closest?.('[role="dialog"]')) return;
+            if (app.pdfActive || event.defaultPrevented || event.target?.closest?.('[role="dialog"]')) return;
             if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
                 event.preventDefault(); showPreview(); controller.compile();
             }

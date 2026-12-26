@@ -1315,21 +1315,30 @@ const SYMBOL_PALETTE = [
 
 let editingFormulaNode = null;
 
+// A PDF edit has a source transaction instead of a contenteditable node.
+let pdfFormulaEdit = null;
+function openPdfFormula({source,environment,display,apply,restore,insert=false}) {
+    const token = document.createElement('span');
+    token.setAttribute('data-formula',source);
+    if (environment) token.setAttribute('data-environment',environment);
+    pdfFormulaEdit = {apply,restore,insert};
+    openFormulaModal(display?'block':'inline',token);
+}
 // 打开公式弹窗；传入已有节点时编辑该公式。
 function openFormulaModal(mode, formulaNode = null) {
     const modal = document.getElementById('formulaModal');
 
     // 保存编辑器选区（弹窗聚焦会劫持 DOM 选区）
-    saveEditorSelection();
-    editingFormulaNode = formulaNode && editorArea.contains(formulaNode) ? formulaNode : null;
+    if (!pdfFormulaEdit) saveEditorSelection();
+    editingFormulaNode = formulaNode && (pdfFormulaEdit || editorArea.contains(formulaNode)) ? formulaNode : null;
     document.getElementById('formulaInput').value = editingFormulaNode
         ? editingFormulaNode.getAttribute('data-formula') || '' : '';
-    document.getElementById('btnInsertFormula').textContent = editingFormulaNode ? '更新公式' : '插入公式';
+    document.getElementById('btnInsertFormula').textContent = editingFormulaNode && !pdfFormulaEdit?.insert ? '更新公式' : '插入公式';
 
     const radio = document.querySelector('input[name="formulaMode"][value="' + (mode || 'inline') + '"]');
     if (radio) radio.checked = true;
     document.querySelectorAll('input[name="formulaMode"]').forEach(function(option) {
-        option.disabled = Boolean(editingFormulaNode && editingFormulaNode.getAttribute('data-delimiter') === 'environment');
+        option.disabled = pdfFormulaEdit ? !pdfFormulaEdit.insert : Boolean(editingFormulaNode && editingFormulaNode.getAttribute('data-delimiter') === 'environment');
     });
 
     modal.classList.add('show');
@@ -1343,7 +1352,11 @@ function closeFormulaModal() {
     document.getElementById('formulaModal').classList.remove('show');
     editingFormulaNode = null;
     document.getElementById('btnInsertFormula').textContent = '插入公式';
-    if (editorArea) editorArea.focus();
+    if (pdfFormulaEdit) {
+        const {restore}=pdfFormulaEdit;
+        pdfFormulaEdit=null;
+        restore?.();
+    } else if (editorArea) editorArea.focus();
 }
 
 // 渲染符号面板
@@ -1384,9 +1397,15 @@ function insertFormulaFromInput() {
     }
     if (!latex.trim()) {
         updateStatus('请输入公式内容');
+        if (pdfFormulaEdit) document.getElementById('formulaError').textContent='请输入公式内容';
         return;
     }
     const mode = document.querySelector('input[name="formulaMode"]:checked').value;
+    if (pdfFormulaEdit) {
+        try { pdfFormulaEdit.apply(latex,mode); closeFormulaModal(); }
+        catch (problem) { document.getElementById('formulaError').textContent=problem.message; }
+        return;
+    }
     if (editingFormulaNode && editorArea.contains(editingFormulaNode)) {
         const old = editingFormulaNode;
         const oldMode = old.classList.contains('formula-block') ? 'block' : 'inline';

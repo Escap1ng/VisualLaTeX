@@ -41,7 +41,7 @@ test('offline scripts and stylesheet overrides load in dependency order', () => 
         'src/js/project-archive.js', 'src/js/visual-references.js', 'src/js/visual-references-ui.js', 'src/js/workspace.js', 'src/js/preview.js']);
     const styles = [...html.matchAll(/<link\s+rel="stylesheet"\s+href="([^"]+)"[^>]*>/g)].map(match => match[1]);
     assert.deepEqual(styles, ['src/css/style.css', 'src/css/workspace.css', 'src/css/preview.css', 'src/css/visual-references-ui.css', 'src/css/visual-math.css',
-        'src/css/studio.css', 'src/css/studio-dialogs.css']);
+        'src/css/studio.css', 'src/css/studio-dialogs.css','src/css/pdf-desk.css']);
     for (const resource of [...scripts, ...styles]) {
         assert.doesNotMatch(resource, /^(?:https?:)?\/\//);
         assert.ok(fs.existsSync(new URL('../' + resource, import.meta.url)), `missing local resource ${resource}`);

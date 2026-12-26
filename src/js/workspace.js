@@ -219,7 +219,9 @@ class WorkspaceController {
         return original.includes('\r\n') && !/(^|[^\r])\n/.test(original) ? value.replace(/\r?\n/g, '\r\n') : value;
     }
     sync(group = false) {
-        if (this.loading || !this.mode) return;
+        // PDF editing owns the model while open. A late save from the hidden
+        // source or visual pane must not write its old contents back.
+        if (this.loading || this.pdfActive || !this.mode) return;
         const file = this.model.get();
         if (!file || file.kind !== 'text') return;
         const text = this.mode === 'visual' ? this.core.exportVisual() : this.sourceValue(this.ui.sourceArea.value, file.text);
@@ -422,6 +424,7 @@ function initWorkspace() {
         $('btnFiles').setAttribute('aria-expanded', 'false');
         $('btnOutline').setAttribute('aria-expanded', 'false');
     }
+    app.jumpToSource=jump;
     function panels() {
         $('fileTree').replaceChildren();
         for (const file of app.model.list()) {
