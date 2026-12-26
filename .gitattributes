@@ -2,3 +2,5 @@
 vendor/mathlive/** -text
 vendor/pdfjs/** -text -diff
 vendor/pdfjs/manifest.json -text diff
+examples/**/*.pdf -text -diff
+examples/**/*.tex text eol=lf

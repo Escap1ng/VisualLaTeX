@@ -1,0 +1,11 @@
+\documentclass[11pt]{article}
+\usepackage[UTF8]{ctex}
+\usepackage{amsmath,graphicx}
+% 两处模型读数共用同一个宏。基线是直接写在正文里的独立数字。
+\newcommand{\modelScore}{93.2\%} % 编辑读数时保留这条注释
+\newcommand{\summaryScore}{\modelScore{}}
+\newcommand{\instrument}[1]{\textbf{#1}}
+\begin{document}
+\include{chapters/sampling}
+\include{chapters/results}
+\end{document}

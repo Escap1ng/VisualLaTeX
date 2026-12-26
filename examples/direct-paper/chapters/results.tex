@@ -1,0 +1,27 @@
+\section{间隔越长，损失越大吗？}\label{sec:results}
+沿用第~\ref{sec:sampling}~节的观测序列，记连续读数的峰值为 $T_{\max}$，按固定间隔采样后的峰值为 $T_s$。两者的差为
+\begin{equation}\label{eq:gap}
+  \Delta T = T_{\max} - T_s .
+\end{equation}
+
+\begin{table}[htbp]
+  \centering
+  \caption{不同采样间隔的模拟读数}\label{tab:readings}
+  \begin{tabular}{lrr}
+    \hline
+    间隔 & 峰值 & 误差 \\
+    \hline
+    十分钟 & 21.8 & 0.0 \\
+    半小时 & 21.5 & 0.3 \\
+    一小时 & 21.2 & 0.6 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+表~\ref{tab:readings}~的温度单位为摄氏度。将峰值代入式~\eqref{eq:gap}，可得到
+\begin{align}
+  \Delta T_{30} &= 21.8 - 21.5 = 0.3, \label{eq:half}\\
+  \Delta T_{60} &= 21.8 - 21.2 = 0.6. \label{eq:hour}
+\end{align}
+
+这组样本中，一小时采一次的误差恰好是半小时采一次的两倍。若改变采样起点，这个比例也可能变化。
