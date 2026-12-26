@@ -214,7 +214,7 @@ The static page depends only on `index.html`, `src/` and `vendor/`; `server/`, `
 | `src/js/project-model.js` | Source, project state, history and reference indexes |
 | `src/js/project-archive.js` | Dependency-free ZIP reader/writer |
 | `src/js/visual-math.js` | Formula typesetting and graphical input |
-| `src/js/visual-references.js` | Reference semantics and indexes |
+| `src/js/visual-references.js` | Reference display and editing using the project model’s shared index |
 | `src/js/visual-references-ui.js` | Reference editing dialog |
 | `src/js/preview.js` | Compilation state, PDF preview and export |
 | `src/pdf/`, `src/css/pdf-desk.css` | Direct interaction, source mapping, range edits and layout checks |

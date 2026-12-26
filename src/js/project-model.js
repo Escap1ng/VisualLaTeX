@@ -75,22 +75,35 @@
         return {file: {path, kind: 'text', text: input.text, encoding}, size};
     }
 
-    function readGroup(text, start, open = '{', close = '}') {
+    const citations = new Set(['cite', 'citep', 'citet', 'citealp', 'citealt', 'citeauthor', 'citeyear', 'citeyearpar',
+        'autocite', 'parencite', 'textcite', 'nocite', 'footcite', 'footcitetext', 'smartcite', 'supercite', 'fullcite']);
+    const references = new Set(['ref', 'eqref', 'autoref', 'pageref', 'nameref', 'cref', 'vref', 'vpageref']);
+    const headings = new Set(['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']);
+    const verbatim = new Set(['verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment']);
+    const referenceCache = new WeakMap();
+    const fileReferences = new WeakMap();
+
+    function skipTrivia(text, start) {
+        let i = start;
+        while (i < text.length) {
+            if (/\s/.test(text[i])) { i++; continue; }
+            if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
+            break;
+        }
+        return i;
+    }
+
+    function group(text, start, open = '{', close = '}') {
         if (text[start] !== open) return null;
         let depth = 1;
         let braces = 0;
         for (let i = start + 1; i < text.length; i++) {
             if (text[i] === '\\') { i++; continue; }
-            if (text[i] === '%') {
-                const end = text.indexOf('\n', i);
-                if (end < 0) return null;
-                i = end;
-                continue;
-            }
-            if (open !== '{') {
-                if (text[i] === '{') braces++;
-                else if (text[i] === '}') braces--;
-                if (braces > 0) continue;
+            if (text[i] === '%') { const end = text.indexOf('\n', i); if (end < 0) return null; i = end; continue; }
+            if (open === '[') {
+                if (text[i] === '{') { braces++; continue; }
+                if (text[i] === '}') { if (--braces < 0) return null; continue; }
+                if (braces) continue;
             }
             if (text[i] === open) depth++;
             else if (text[i] === close && --depth === 0) return {start, end: i + 1, content: text.slice(start + 1, i)};
@@ -98,68 +111,210 @@
         return null;
     }
 
+    function commandAt(text, start) {
+        if (text[start] !== '\\') return null;
+        const match = /^\\([A-Za-z@]+\*?|[^\r\n])/.exec(text.slice(start));
+        return match ? {command: match[1], name: match[1].replace(/\*$/, '').toLowerCase(), end: start + match[0].length} : null;
+    }
+
+    function kindOf(name) {
+        if (citations.has(name)) return 'citation';
+        if (references.has(name)) return 'reference';
+        if (name === 'label') return 'label';
+        if (name === 'input' || name === 'include') return 'include';
+        if (['bibliography', 'addbibresource', 'printbibliography'].includes(name)) return 'bibliography';
+        if (name === 'bibliographystyle') return 'style';
+        return null;
+    }
+
+    function afterOptions(text, start, options) {
+        let i = skipTrivia(text, start);
+        while (text[i] === '[') {
+            const option = group(text, i, '[', ']');
+            if (!option) return -1;
+            options?.push(option);
+            i = skipTrivia(text, option.end);
+        }
+        return i;
+    }
+
+    function parseReference(source) {
+        if (typeof source !== 'string') return null;
+        const token = commandAt(source, skipTrivia(source, 0));
+        if (!token) return null;
+        const kind = kindOf(token.name);
+        if (!kind) return null;
+        const options = [];
+        const i = afterOptions(source, token.end, options);
+        if (i < 0) return null;
+        const argument = token.name === 'printbibliography' ? null : group(source, i);
+        if (!argument && token.name !== 'printbibliography') return null;
+        if (skipTrivia(source, argument ? argument.end : i) !== source.length) return null;
+        const key = argument ? argument.content.trim() : '';
+        const multi = kind === 'citation' || token.name === 'bibliography' || ['cref', 'vref'].includes(token.name);
+        return {...token, kind, options, argument, key, keys: multi ? key.split(',').map(value => value.trim()).filter(Boolean) : key ? [key] : [], multi};
+    }
+
+    // This is a readable metadata approximation, not expansion of arbitrary TeX macros.
+    function plainText(text) {
+        return String(text || '').replace(/\\(?:[A-Za-z@]+\*?|.)|%[^\r\n]*/g, token => token[0] === '%' ? '' : token).replace(/\\([%&#_$])/g, '$1')
+            .replace(/\\(?:LaTeX|TeX)\b/g, match => match.slice(1)).replace(/\\[A-Za-z@]+\*?/g, '')
+            .replace(/\\["'`^~=.]\s*/g, '').replace(/[{}$]/g, '').replace(/\\ /g, ' ').replace(/~/g, ' ')
+            .replace(/\s+/g, ' ').trim();
+    }
+
     function scanLatex(text, path, result) {
-        const citations = new Set(['cite', 'citep', 'citet', 'citealp', 'citealt', 'citeauthor', 'citeyear', 'citeyearpar', 'nocite',
-            'autocite', 'parencite', 'textcite', 'footcite', 'footcitetext', 'smartcite', 'supercite', 'fullcite']);
-        const references = new Set(['ref', 'eqref', 'pageref', 'autoref', 'nameref', 'cref', 'vref', 'vpageref']);
+        let title = '';
+        const environments = [];
+        let mathDelimiter = '';
         for (let i = 0; i < text.length;) {
             if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
             if (text[i] !== '\\') { i++; continue; }
-            const match = /^\\([A-Za-z@]+\*?|[^\r\n])/.exec(text.slice(i));
-            if (!match) { i++; continue; }
-            const start = i;
-            const name = match[1].replace(/\*$/, '').toLowerCase();
-            i += match[0].length;
-            if (name === 'verb' || name === 'lstinline') {
-                if (name === 'lstinline' && text[i] === '[') { const opt = readGroup(text, i, '[', ']'); if (opt) i = opt.end; }
+            const offset = i;
+            const token = commandAt(text, i);
+            if (!token) { i++; continue; }
+            i = token.end;
+            if (token.command === '[' || token.command === '(') mathDelimiter = token.command;
+            else if ((token.command === ']' && mathDelimiter === '[') || (token.command === ')' && mathDelimiter === '(')) mathDelimiter = '';
+            if (token.name === 'verb' || token.name === 'lstinline') {
+                if (token.name === 'lstinline') {
+                    const option = group(text, skipTrivia(text, i), '[', ']');
+                    if (option) i = option.end;
+                }
                 const delimiter = text[i];
-                if (delimiter && !/\s/.test(delimiter)) { const end = text.indexOf(delimiter, i + 1); i = end < 0 ? text.length : end + 1; }
-                continue;
-            }
-            while (/\s/.test(text[i] || '') && i < text.length) i++;
-            if (name === 'begin') {
-                const env = readGroup(text, i);
-                if (env && /^(?:verbatim\*?|Verbatim|lstlisting|minted|comment)$/.test(env.content)) {
-                    const closing = '\\end{' + env.content + '}';
-                    const end = text.indexOf(closing, env.end);
-                    i = end < 0 ? text.length : end + closing.length;
+                if (delimiter && !/\s/.test(delimiter)) {
+                    const end = text.indexOf(delimiter, i + 1);
+                    const newline = text.indexOf('\n', i + 1);
+                    i = end >= 0 && (newline < 0 || end < newline) ? end + 1 : newline < 0 ? text.length : newline + 1;
                 }
                 continue;
             }
-            if (name !== 'label' && !citations.has(name) && !references.has(name)) continue;
-            while (text[i] === '[') {
-                const optional = readGroup(text, i, '[', ']');
-                if (!optional) break;
-                i = optional.end;
-                while (/\s/.test(text[i] || '') && i < text.length) i++;
+            const kind = kindOf(token.name);
+            const heading = headings.has(token.name);
+            if (!heading && token.name !== 'begin' && token.name !== 'end' &&
+                kind !== 'label' && kind !== 'citation' && kind !== 'reference') continue;
+            const cursor = afterOptions(text, i);
+            if (cursor < 0) continue;
+            const argument = group(text, cursor);
+            if (!argument) continue;
+            if (token.name === 'begin' && verbatim.has(argument.content)) {
+                const closing = '\\end{' + argument.content + '}';
+                const end = text.indexOf(closing, argument.end);
+                i = end < 0 ? text.length : end + closing.length;
+            } else if (token.name === 'begin') {
+                environments.push(argument.content);
+                i = argument.end;
+            } else if (token.name === 'end') {
+                if (environments[environments.length - 1] === argument.content) environments.pop();
+                i = argument.end;
+            } else if (heading) {
+                title = plainText(argument.content);
+                // Continue inside the heading so nested labels and citations remain navigable.
+            } else {
+                const keys = argument.content.split(',').map(key => key.trim()).filter(Boolean);
+                for (const key of keys) {
+                    if (kind === 'label') {
+                        const equation = !!mathDelimiter || environments.some(name => /^(?:equation|align|alignat|flalign|gather|multline|displaymath|math)\*?$/.test(name));
+                        result.labels.push({key, path, offset, title, equation});
+                    } else {
+                        const entries = kind === 'citation' ? result.citations : result.references;
+                        entries.push({key, path, offset});
+                    }
+                }
+                i = argument.end;
             }
-            const group = readGroup(text, i);
-            if (!group) continue; // Incomplete source remains editable; it simply has no index entry yet.
-            const target = name === 'label' ? result.labels : citations.has(name) ? result.citations : result.references;
-            for (const key of group.content.split(',').map(key => key.trim()).filter(Boolean)) {
-                target.push({key, path, offset: start});
-            }
-            i = group.end;
         }
     }
 
-    function scanBibtex(text, path, result) {
+    // Read delimiters and strip comments in the same pass. A quoted ')' or
+    // a comma inside braces must not expose another entry or start a field.
+    function bibEntry(text, start, close) {
+        const fields = [];
+        let depth = 0, quoted = false, value = '';
+        for (let i = start; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '\\') { i++; continue; }
+            if (ch === '%' && !quoted) {
+                const end = text.indexOf('\n', i);
+                if (end < 0) return null;
+                value += text.slice(start, i) + '\n';
+                start = end + 1;
+                i = end;
+            } else if (ch === '"' && !depth) quoted = !quoted;
+            else if (ch === '{') depth++;
+            else if (ch === '}' && depth) depth--;
+            else if (!depth && !quoted && (ch === ',' || ch === close)) {
+                fields.push(value + text.slice(start, i));
+                if (ch === close) return {fields, end: i + 1};
+                start = i + 1;
+                value = '';
+            }
+        }
+        return null;
+    }
+
+    function scanBibtex(text, path, output) {
         for (let i = 0; i < text.length;) {
             if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
             if (text[i] !== '@') { i++; continue; }
             const match = /^@([A-Za-z]+)\s*([{(])/.exec(text.slice(i));
             if (!match) { i++; continue; }
+            const offset = i;
+            const entry = bibEntry(text, i + match[0].length, match[2] === '{' ? '}' : ')');
+            if (!entry) { i += match[0].length; continue; }
+            i = entry.end;
             const type = match[1].toLowerCase();
-            const start = i;
-            const groupStart = i + match[0].length - 1;
-            const group = readGroup(text, groupStart, match[2], match[2] === '{' ? '}' : ')');
-            if (!group) { i += match[0].length; continue; }
-            if (!['comment', 'preamble', 'string'].includes(type)) {
-                const key = /^\s*([^,\s{}()]+)\s*,/.exec(group.content);
-                if (key) result.bibliography.push({key: key[1], path, offset: start, type});
+            if (['comment', 'preamble', 'string'].includes(type)) continue;
+            const {fields} = entry;
+            const key = fields.shift().trim();
+            if (!fields.length || !key || /[\s{}()]/.test(key)) continue;
+            const metadata = {};
+            for (const field of fields) {
+                const pair = /^\s*([A-Za-z]+)\s*=\s*([\s\S]*)$/.exec(field);
+                if (!pair) continue;
+                const name = pair[1].toLowerCase();
+                if (!['author', 'title', 'year', 'date'].includes(name)) continue;
+                const value = pair[2].trim().replace(/^"([\s\S]*)"$/, '$1');
+                metadata[name] = plainText(value);
             }
-            i = group.end;
+            output.push({key, path, offset, type, ...metadata});
         }
+    }
+
+    // Only ProjectModel replaces file records on edit and rename. A caller's
+    // plain snapshot can mutate in place, so never cache those records.
+    function scanReferenceFile(file, live) {
+        const cached = live && fileReferences.get(file);
+        if (cached) return cached;
+        const rows = {labels: [], citations: [], bibliography: [], references: []};
+        const type = language(file.path);
+        if (type === 'latex') scanLatex(file.text, file.path, rows);
+        if (type === 'bibtex') scanBibtex(file.text, file.path, rows.bibliography);
+        for (const list of Object.values(rows)) list.forEach(Object.freeze);
+        if (live) fileReferences.set(file, rows);
+        return rows;
+    }
+
+    // Navigation and visual chips share one read-only index per revision.
+    function referenceIndex(model) {
+        const live = model instanceof ProjectModel;
+        const previous = live && referenceCache.get(model);
+        if (previous && previous.revision === model.revision) return previous;
+        const result = {revision: model?.revision, files: [], labels: [], citations: [], bibliography: [], references: []};
+        const files = live ? model._files.values() : typeof model?.list === 'function' ? model.list()
+            : Array.isArray(model?.files) ? model.files : [];
+        for (const file of files) {
+            if (!file || typeof file.path !== 'string' || typeof file.text !== 'string' || file.kind === 'binary') continue;
+            result.files.push(Object.freeze({path: file.path}));
+            for (const [name, rows] of Object.entries(scanReferenceFile(file, live))) {
+                for (const row of rows) result[name].push(row);
+            }
+        }
+        for (const items of [result.files, result.labels, result.citations, result.bibliography, result.references]) {
+            Object.freeze(items);
+        }
+        if (live) referenceCache.set(model, result);
+        return Object.freeze(result);
     }
 
     class ProjectModel {
@@ -464,17 +619,18 @@
             return new ProjectModel(data);
         }
         references() {
-            const result = {labels: [], citations: [], bibliography: [], references: []};
-            for (const file of this._files.values()) {
-                if (file.kind !== 'text') continue;
-                const type = language(file.path);
-                if (type === 'latex') scanLatex(file.text, file.path, result);
-                if (type === 'bibtex') scanBibtex(file.text, file.path, result);
-            }
-            return result;
+            const entries = referenceIndex(this);
+            const location = ({key, path, offset}) => ({key, path, offset});
+            return {
+                labels: entries.labels.map(location),
+                citations: entries.citations.map(location),
+                bibliography: entries.bibliography.map(item => ({...location(item), type: item.type})),
+                references: entries.references.map(location)
+            };
         }
     }
 
+    ProjectModel.referenceSyntax = Object.freeze({group, parse: parseReference, index: referenceIndex});
     ProjectModel.MAX_FILES = MAX_FILES;
     ProjectModel.MAX_TOTAL_BYTES = MAX_TOTAL_BYTES;
     global.ProjectModel = ProjectModel;

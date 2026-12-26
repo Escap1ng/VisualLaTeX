@@ -216,7 +216,7 @@ CI 检查 `main` / `dev` 的推送与 PR；部署和发布都在检查通过后�
 | `src/js/project-model.js` | 源码、项目状态、历史、引用索引 |
 | `src/js/project-archive.js` | 无依赖 ZIP 读写 |
 | `src/js/visual-math.js` | 公式排版与图形输入 |
-| `src/js/visual-references.js` | 引用语义与索引 |
+| `src/js/visual-references.js` | 使用项目模型的共享索引显示和编辑引用 |
 | `src/js/visual-references-ui.js` | 引用编辑窗口 |
 | `src/js/preview.js` | 编译状态、PDF 预览与导出 |
 | `src/pdf/`、`src/css/pdf-desk.css` | 纸面交互、来源映射、区间编辑与排版检查 |

@@ -195,3 +195,56 @@ test('cached metadata updates when a project file changes', () => {
     project.update('\\section{After}\\label{renamed}');
     assert.match(api.describe('\\ref{target}', project).detail, /未找到标签/);
 });
+
+test('navigation and the editor agree on comments, headings, starred verbatim and quoted BibTeX', () => {
+    const tex = String.raw`\begin{verbatim*}\label{literal}\end{verbatim*}
+\section{Setup \cite{intro}}\label% keep this comment
+ {sec:real}\Cref[see {A ] B}]% keep that one too
+ {sec:real}\textcite* % still a citation
+ [p. 1]{data}`;
+    const bib = '@book(intro,title="A ) book by @article{fake,title={X}}")\n@article{data,title={Data}}';
+    const project = model([file('main.tex', tex), file('refs.bib', bib)]);
+    const refs = project.references();
+    for (const [key, expected] of Object.entries({labels:['sec:real'], references:['sec:real'],
+        citations:['intro','data'], bibliography:['intro','data']})) {
+        assert.deepEqual(plain(refs[key].map(row => row.key)), expected, key);
+    }
+    assert.equal(refs.labels[0].offset, tex.indexOf('\\label%'));
+    assert.equal(refs.bibliography[1].offset, bib.indexOf('@article{data'));
+    assert.deepEqual(plain(api.getChoices('reference', project).map(x => x.value)), ['sec:real']);
+    assert.deepEqual(plain(api.getChoices('citation', project).map(x => x.value)), ['intro','data']);
+});
+
+test('reference readers never expose a mutable cache or assume a revision on plain projects', () => {
+    const files = [file('main.tex', '\\section{A}\\label{old}')];
+    const project = model(files);
+    const first = project.references();
+    first.labels[0].key = 'changed';
+    first.labels.length = 0;
+    assert.deepEqual(plain(project.references().labels), [{key:'old', path:'main.tex', offset:11}]);
+    assert.equal(api.describe('\\ref{old}', project).label, 'A');
+    const plainProject = {files};
+    assert.equal(api.describe('\\ref{old}', plainProject).label, 'A');
+    files[0].text = '\\section{B}\\label{old}';
+    assert.equal(api.describe('\\ref{old}', plainProject).label, 'B');
+    assert.equal(api.describe('\\ref{old}', project).label, 'A');
+});
+
+test('editing, undoing, renaming and removing chapters invalidate matching reference choices', () => {
+    const project = model([file('main.tex', '\\section{A}\\label{a}'), file('ch.tex', '\\section{B}\\label{b}')]);
+    const choices = () => plain(api.getChoices('reference', project).map(x => [x.path,x.value,x.label]));
+    const chapter = ['ch.tex','b','B'];
+    const main = ['main.tex','a','A'];
+    assert.deepEqual(choices(), [main,chapter]);
+    project.update('\\section{C}\\label{b}');
+    assert.match(api.describe('\\ref{b}', project).detail, /重复标签/);
+    project.undo();
+    assert.deepEqual(choices(), [main,chapter]);
+    project.rename('ch.tex', 'appendix.tex');
+    assert.deepEqual(choices(), [main,['appendix.tex','b','B']]);
+    project.rename('appendix.tex', 'notes.txt');
+    assert.deepEqual(choices(), [main]);
+    project.remove('main.tex');
+    assert.deepEqual(choices(), []);
+    assert.deepEqual(plain(project.references().labels), []);
+});
