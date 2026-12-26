@@ -450,10 +450,14 @@
             return tx;
         }
 
-        serialize() {
-            return JSON.stringify({format: 'visual-workspace', version: 1, name: this.name,
-                activePath: this.activePath, mainPath: this.mainPath, files: Array.from(this._files.values())});
+        snapshot() {
+            // File records contain only strings. Copy the records without
+            // serializing all the source text and image bytes on every edit.
+            return {format: 'visual-workspace', version: 1, name: this.name,
+                activePath: this.activePath, mainPath: this.mainPath,
+                files: Array.from(this._files.values(), file => ({...file}))};
         }
+        serialize() { return JSON.stringify(this.snapshot()); }
         static deserialize(serialized) {
             const data = typeof serialized === 'string' ? JSON.parse(serialized) : serialized;
             if (!data || data.format !== 'visual-workspace' || data.version !== 1) throw new Error('无法识别此项目文件版本');

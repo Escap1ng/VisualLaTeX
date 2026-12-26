@@ -136,6 +136,38 @@ test('successful compilation sends an immutable project snapshot and exports the
     assert.equal(f.calls.filter(call => call.url === '/api/compile').length, 1);
 });
 
+test('compiled snapshots track file order, encoding, bytes and target while ignoring only workspace metadata', async () => {
+    const f = fixture();
+    await f.controller.connect();
+    assert.equal(await f.controller.compile(), true);
+    const req = f.request;
+    const current = () => f.controller.fresh(req);
+    req.project.activePath = 'figure.eps';
+    req.project.name = 'Second name';
+    assert.equal(current(), true);
+    const cases = [
+        [req, 'kind', 'postscript'], [req, 'mainPath', 'copy.tex'],
+        [req.project.files[0], 'encoding', 'latin1'], [req.project.files[0], 'text', ''],
+        [req.project.files[1], 'base64', 'AA=='], [req.project.files[1], 'path', 'pic.eps'],
+        [req.project.files[1], 'kind', 'text']
+    ];
+    for (const [record, key, value] of cases) {
+        const present = Object.hasOwn(record, key), original = record[key];
+        record[key] = value;
+        assert.equal(current(), false, key);
+        if (present) record[key] = original;
+        else delete record[key];
+        assert.equal(current(), true);
+    }
+    req.project.files.reverse();
+    assert.equal(current(), false);
+    req.project.files.reverse();
+    req.project.files.push({...req.project.files[0], path:'second.tex'});
+    assert.equal(current(), false);
+    req.project.files.pop();
+    assert.equal(current(), true);
+});
+
 test('editing a dependency makes PDF stale and export recompiles before downloading', async () => {
     const f = fixture();
     await f.controller.connect(); await f.controller.compile();

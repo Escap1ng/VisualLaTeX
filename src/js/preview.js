@@ -8,8 +8,8 @@
         if (file.kind === 'text' && /\.(tex|latex|ltx)$/i.test(file.path)) return 'latex';
         return null;
     }
-    function requestKey(request) {
-        return JSON.stringify({kind: request.kind, mainPath: request.mainPath, files: request.project.files});
+    function emptyPreview() {
+        return {state: 'empty', message: '', errorCode: null, url: null, key: null, targetKey: null, page: 0, pageCount: 0, maxPages: 100};
     }
     function delay(milliseconds, signal) {
         return new Promise((resolve, reject) => {
@@ -47,7 +47,7 @@
             this.cancellation = null;
             this.abort = null;
             this.disposed = false;
-            this.preview = {state: 'empty', message: '', errorCode: null, url: null, key: null, targetKey: null, page: 0, pageCount: 0, maxPages: 100};
+            this.preview = emptyPreview();
             this.previewGeneration = 0;
             this.previewAbort = null;
             this.previewTask = Promise.resolve(false);
@@ -94,7 +94,19 @@
             }
             this.emit();
         }
-        fresh(request) { return Boolean(this.result && this.result.key === requestKey(request)); }
+        // Compare the flat source and asset records. Revisions can collide
+        // across projects, and undo can restore the exact compiled content.
+        sameFiles(a, b) {
+            return a.length === b.length && a.every((file, i) => {
+                const other = b[i], keys = Object.keys(file);
+                return other && keys.length === Object.keys(other).length &&
+                    keys.every(key => Object.hasOwn(other, key) && file[key] === other[key]);
+            });
+        }
+        fresh(request, key = this.result?.key) {
+            return Boolean(key && key.kind === request.kind && key.mainPath === request.mainPath &&
+                this.sameFiles(key.files, request.project.files));
+        }
         async deleteJob(id, token = this.token) {
             if (!id || !token) return;
             try { await this.fetch('/api/jobs/' + encodeURIComponent(id), {method: 'DELETE', headers: {'X-VisualLaTeX-Token': token}, credentials: 'same-origin', keepalive: true}); }
@@ -148,7 +160,7 @@
         releasePreview() {
             this.stopPreview();
             if (this.preview.url) this.urls.revokeObjectURL(this.preview.url);
-            this.preview = {state: 'empty', message: '', errorCode: null, url: null, key: null, targetKey: null, page: 0, pageCount: 0, maxPages: 100};
+            this.preview = emptyPreview();
         }
         previewSession(result) {
             this.stopPreview();
@@ -244,7 +256,10 @@
             } catch (error) { this.phase = 'failed'; this.message = error.message; this.emit(); return false; }
             const generation = ++this.generation;
             this.stopPreview();
-            const snapshot = requestKey(request);
+            const snapshot = this.fresh(request) ? this.result.key : Object.freeze({
+                kind: request.kind, mainPath: request.mainPath,
+                files: Object.freeze(request.project.files.map(file => Object.freeze({...file})))
+            });
             const abort = new AbortController();
             this.abort = abort;
             this.phase = 'running';
@@ -284,7 +299,7 @@
                         if (generation !== this.generation) return false;
                         // A late result must not replace the preview of a different
                         // project or source revision, even if its fetch ignored abort.
-                        if (snapshot !== requestKey(this.getRequest())) {
+                        if (!this.fresh(this.getRequest(), snapshot)) {
                             this.phase = 'stale';
                             this.message = '源码或编译目标已改变，本次结果未替换预览。请重新编译。';
                             this.stale = Boolean(this.result);
@@ -382,7 +397,8 @@
                 targets();
                 const mainPath = $('compileTarget').value;
                 const file = app.model.get(mainPath);
-                return {project: JSON.parse(app.model.serialize()), kind: kindForFile(file), mainPath};
+                const project = app.model.snapshot?.() ?? JSON.parse(app.model.serialize());
+                return {project, kind: kindForFile(file), mainPath};
             },
             onChange: render,
             download(url, name) {
@@ -454,15 +470,14 @@
             targets();
             if (app.model !== lastModel) { lastModel = app.model; controller.clear(); }
             else controller.markChanged();
-            render();
         };
-        $('compileTarget').addEventListener('change', () => { controller.markChanged(); render(); });
+        $('compileTarget').addEventListener('change', () => controller.markChanged());
         $('setMainFile').addEventListener('click', () => {
             targets();
             // An explicit "set main file" action also wins when this file was
             // already main but the preview dropdown was manually set elsewhere.
             if (kindForFile(app.model.get(app.model.mainPath))) $('compileTarget').value = app.model.mainPath;
-            controller.markChanged(); render();
+            controller.markChanged();
         });
         $('btnTogglePreview').addEventListener('click', () => showPreview(preview.hidden));
         $('btnClosePreview').addEventListener('click', () => {

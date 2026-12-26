@@ -221,5 +221,5 @@ export function movePoint(index,node,point,x,y) {
 export function trialProject(project,changes) {
     const copy=globalThis.ProjectModel.deserialize(project);
     copy.applyEdits(changes,{revision:copy.revision});
-    return JSON.parse(copy.serialize());
+    return copy.snapshot();
 }

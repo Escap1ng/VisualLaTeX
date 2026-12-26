@@ -76,7 +76,7 @@ export class PDFStudio {
         }
         return this.dirtyIndex;
     }
-    project() {return JSON.parse(this.model.serialize());}
+    project() {return this.model.snapshot();}
     run(action) {
         try {
             const promise=action();
@@ -137,7 +137,6 @@ export class PDFStudio {
         $('pdEdit').replaceChildren();$('pdReport').replaceChildren();
         this.side(!this.mobile);
         this.showTab('Edit',null,false);
-        this.tools();this.location();
         $('pdScroll').focus({preventScroll:true});
         const reuse=this.controller.result?.blob && this.controller.fresh(request)?this.controller.result:null;
         this.build({full:true,reuse});
@@ -466,8 +465,10 @@ export class PDFStudio {
                 $('pdBlank').querySelector('p').textContent=error.message;
             }
             if (this.tab!=='Source' && !this.input.active) this.showTab('Report');
-            else this.notice(error.message+' · 详见排版面板');
-            if (this.tab==='Report') this.inspector.report();
+            else {
+                this.notice(error.message+' · 详见排版面板');
+                if (this.tab==='Report') this.inspector.report();
+            }
             return false;
         } finally {
             if (this.task===task) {this.task=null;this.tools();}
@@ -584,7 +585,7 @@ export class PDFStudio {
         const tx=this.commit([t.chosen.change],'应用试排 · '+t.chosen.name,
             {revision:t.base.revision,afterSelection:sourceAnchor(t.image)});
         this.cancel();
-        if (!tx || JSON.stringify(this.project().files)!==JSON.stringify(t.project.files)) {
+        if (!tx || !this.controller.sameFiles(this.project().files,t.project.files)) {
             t.paper.dispose();this.queue(0,true);return;
         }
         t.paper.revision=this.model.revision;

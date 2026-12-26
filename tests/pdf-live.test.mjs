@@ -6,7 +6,7 @@ import {spliceLayout} from '../src/pdf/paper.mjs';
 import {cursorX,projectedRows,rowAt,selectionRects} from '../src/pdf/reflow.mjs';
 import {makeSnapshot,remember,restoreChanges,optimize,proposals,compare} from '../src/pdf/report.mjs';
 import {buildIndex} from '../src/pdf/index.mjs';
-import {changeHeading} from '../src/pdf/edits.mjs';
+import {changeHeading,trialProject} from '../src/pdf/edits.mjs';
 
 const input=String.raw`\documentclass{article}
 \begin{document}
@@ -26,6 +26,21 @@ function layout(pages=1,extra={}) {
         build:{verified:true},warnings:[],...extra};
 }
 const base={index,project,verified:true,revision:7,layout:layout(2)};
+test('trial edits preserve serialized shape, BOM and binaries without sharing mutable records',()=>{
+    const sample=new ProjectModel({files:[
+        {path:'main.tex',kind:'text',text:'\ufeffA\r\nB\n'},
+        {path:'data.bib',kind:'text',text:'% é',encoding:'latin1'},
+        {path:'figure.pdf',kind:'binary',base64:'AP9BQgo='}
+    ],mainPath:'main.tex',activePath:'data.bib'});
+    const before=sample.serialize(),initial=JSON.parse(before);
+    const candidate=trialProject(initial,[{path:'main.tex',start:1,end:2,original:'A',replacement:'C'}]);
+    assert.equal(JSON.stringify(candidate),before.replace('\ufeffA','\ufeffC'));
+    candidate.files[1].text='other';
+    candidate.files[2].base64='';
+    candidate.files.reverse();
+    assert.equal(JSON.stringify(initial),before);
+    assert.equal(sample.serialize(),before);
+});
 test('unbounded or off-page provisional text is never stamped onto the verified sheet',()=>{
     const b={x:10,y:90,top:82,w:20,h:10,em:10,page:1};
     const maps={pages:[{width:100,height:100,boxes:[],nearby:()=>[]}]};
