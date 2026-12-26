@@ -196,7 +196,7 @@ try {
         await load({id:'roundtrip',name,files,blob:ProjectArchive.writeZip(files,{comment})});
         await coverage();
         await hitGlyph('目',0,0.1);
-        await page.keyboard.insertText('测试 % & ');await ready();
+        await page.keyboard.insertText('测试\u3000% & ');await ready();
         async function compare(expected) {
             await page.click('#pdReportTab');
             const pending=page.waitForEvent('download');
@@ -209,7 +209,7 @@ try {
                 assert.deepEqual(Buffer.from(result.bytes),file.path===sub?Buffer.from(expected):file.bytes,file.path);
             }
         }
-        const revised=body.replace('目标词','测试 \\% \\& 目标词');
+        const revised=body.replace('目标词','测试\u3000\\% \\& 目标词');
         await compare(revised);
         await undo();await compare(body);
         await page.click('#pdRedo');await ready();await compare(revised);

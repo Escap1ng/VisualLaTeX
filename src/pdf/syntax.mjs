@@ -1,14 +1,14 @@
 // Conservative LaTeX scanner. Positions refer to the untouched JS string,
 // including comments, CRLFs, escapes and the BOM, in UTF-16 code units.
 const COMMAND = /\\([A-Za-z@]+\*?|[^\r\n])/y;
-const SPACE = /[ \t\r\n]*/y;
+const SPACE = /[ \t\r\n]+/y;
 const LITERAL = new Set(['verbatim','verbatim*','Verbatim','lstlisting','minted','comment','filecontents','filecontents*','alltt']);
 export const FORMULAS = /^(?:equation|align|alignat|flalign|gather|multline|displaymath|math|eqnarray)\*?$/;
 export const LABEL = /^(?:label|ref|Ref|eqref|autoref|pageref|nameref|cref|Cref|vref|vpageref|cpageref|Cpageref)$/;
 export const CITE = /^(?:cite|citep|citet|citealt|citealp|citeyear|citeauthor|autocite|parencite|textcite|supercite|footcite|smartcite|fullcite|nocite)$/i;
 export function skipSpace(text,i) {
     SPACE.lastIndex=i;
-    return SPACE.exec(text)[0].length+i;
+    return SPACE.test(text) ? SPACE.lastIndex : i;
 }
 export function skipComment(text,i) {
     const breakAt=/\r\n?|\n/g;
@@ -184,10 +184,13 @@ export function decodeRun(text,start=0,end=text.length) {
         if (esc && esc.end<=end) {
             value+=esc.value;
             i=esc.end;
-        } else if (/\s/.test(text[i])) {
-            i=Math.min(end,skipSpace(text,i));
-            value+=' ';
-        } else value+=text[i++];
+        } else {
+            // Collapse only whitespace consumed by the TeX scanner. Unicode
+            // spaces such as U+3000 are ordinary input and must advance too.
+            const next=skipSpace(text,i);
+            if (next===i) value+=text[i++];
+            else {i=Math.min(end,next);value+=' ';}
+        }
         offsets.push(i);
     }
     return {value,offsets};

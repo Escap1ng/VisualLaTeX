@@ -28,6 +28,19 @@ test('a run round-trips all reserved characters, Unicode, nonbreaking spaces and
     assert.equal(apply(c.change),text.replace('93.2','94.1').replace('🌊','水 \\& 🚢').replace('。%','。\\%\r\n\r\n第二段%'));
     assert.equal(c.next.visible(c.next.end),c.next.value.length);
 });
+test('Unicode space characters pasted from a document advance and keep exact source offsets',()=>{
+    for (const gap of ['\u3000','\u00a0','\u2002','\u202f','\u2009','\uFEFF','\u2003\u00A0']) {
+        const body='前'+gap+'后 \t\r\n行';
+        const {model,find,apply,text}=fixture(body);
+        const node=find('text');
+        const buffer=new RunBuffer(model.get(),node.a,node.b);
+        assert.equal(buffer.value,'前'+gap+'后 行');
+        assert.equal(buffer.offsets[1+gap.length],text.indexOf('后'));
+        const edit=buffer.change(text,buffer.value.replace('后','新')).change;
+        assert.equal(apply(edit),text.replace('后','新'));
+        assert.equal(model.undo().text,text);
+    }
+});
 test('source-mode textarea edits and an ambiguous backspace respect the user-selected side of CRLF',()=>{
     const file={path:'part.tex',text:'one\r\ntwo\nthree\r\n'};
     const b=new RunBuffer(file,0,file.text.length,true);
