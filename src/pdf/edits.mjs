@@ -112,13 +112,20 @@ export function changePlacement(index,node,value) {
     return nodePatch(index,node,value?'['+value+']':'',p?.start??node.openEnd,p?.end??node.openEnd);
 }
 export function editMacro(index,node,value,shared) {
+    if (index.byId.get(node.id)!==node) throw new Error('宏调用已过期，请重新选择');
+    if (node.kind==='argument' && node.parameter && !shared) {
+        if (!value || /[\r\n]/.test(value)) throw new Error('宏参数需要非空的单行文字');
+        const file=index.files.get(node.path);
+        const buffer=new RunBuffer(file,node.parameter.a,node.parameter.b);
+        return buffer.change(file.text,value)?.change || null;
+    }
     if (node.kind!=='macro' || !node.definition?.simple) throw new Error('请检查宏定义');
     if (/[\r\n]/.test(value)) throw new Error('简单宏只支持单行文本');
     if (!value.length) throw new Error('请输入非空的宏值');
     const definition=node.definition;
     if (shared) {
         const file=index.files.get(definition.path);
-        const buffer=new RunBuffer(file,definition.a,definition.b);
+        const buffer=new RunBuffer(file,definition.relation.a,definition.relation.b);
         return buffer.change(file.text,value)?.change || null;
     }
     // An unbraced control word consumes following spaces. Preserve this rule
@@ -126,7 +133,7 @@ export function editMacro(index,node,value,shared) {
     const source=index.files.get(node.path).text;
     let end=node.end;
     if (node.bare) while (/[ \t]/.test(source[end]||'')) end++;
-    return nodePatch(index,node,'{'+escapeText(value)+'}',node.start,end);
+    return nodePatch(index,node,'{'+node.open+escapeText(value)+node.close+'}',node.start,end);
 }
 const KEY=/^[^\s,\\{}\[\]%#$&^~\u0000-\u001f]+$/u;
 export function changeReference(index,node,keys) {

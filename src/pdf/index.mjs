@@ -3,6 +3,7 @@
 import {command,args,group,skipComment,skipSpace,math,environment,trim,escaped,
     linesOf,lineAt,decodeRun,latexPath,splitKeys,FORMULAS,LABEL,CITE} from './syntax.mjs';
 import {imageOptions,figureInfo,tabular,drawingPoints} from './structures.mjs';
+import {relation,expandCall} from './macros.mjs';
 
 const TITLE=/^(?:section|subsection|subsubsection|chapter|part|paragraph|subparagraph|title|author|date|caption|subcaption|frametitle)$/;
 const STYLE=/^(?:textbf|textit|emph|textsc|texttt|textnormal|textrm|textsf|underline|mbox|footnote|textsuperscript|textsubscript|thanks)$/;
@@ -10,7 +11,6 @@ const SPACING=/^(?:noindent|par|newpage|pagebreak|clearpage|cleardoublepage|smal
 const SKIP=/^(?:documentclass|usepackage|RequirePackage|bibliography|bibliographystyle|addbibresource|printbibliography|vspace|hspace|url|pagestyle|thispagestyle|pagenumbering|color|index|includeonly|rule|addcontentsline|setcounter|setlength|graphicspath|inputminted|typeout|hypertarget|tag)$/;
 const BODY_ENV=/^(?:document|abstract|center|flushleft|flushright|quote|quotation|verse|itemize|enumerate|description|theorem|definition|example|proof|lemma|proposition|remark|corollary|titlepage|landscape|frame|block|solution|problem|exercise|appendices|multicols|minipage|figure\*?|table\*?|subfigure|subtable|wrapfigure|wraptable)$/;
 const DEFINITION=/^(?:newcommand|renewcommand|providecommand|DeclareRobustCommand|def|gdef|edef|xdef)$/;
-const CODE=/[\\$%{}#&^_]/;
 export const isRun = node => ['text','heading','caption','cell'].includes(node?.kind);
 
 function definition(text,cmd) {
@@ -20,27 +20,23 @@ function definition(text,cmd) {
     if (!nameGroup && !control) return null;
     const name=(nameGroup?.value || text.slice(at,control?.end)).trim();
     let i=skipSpace(text,nameGroup?.end||control.end);
-    let simple=['newcommand','newcommand*','providecommand','DeclareRobustCommand','def'].includes(cmd.name);
+    let arity=['newcommand','newcommand*','DeclareRobustCommand','def'].includes(cmd.name)?0:-1;
     if (text[i]==='#') {
-        simple=false;
+        const first=i;
         while (/[\d#]/.test(text[i]||'')) i++;
+        arity=arity===0 && cmd.name==='def' && text.slice(first,i)==='#1'?1:-1;
     }
     for (let n=0;n<2 && text[i]==='[';n++) {
         const option=group(text,i,'[',']');
         if (!option) return null;
-        if (option.value!=='0') simple=false;
+        arity=!n && arity===0 && /^[01]$/.test(option.value)?Number(option.value):-1;
         i=skipSpace(text,option.end);
     }
     const body=group(text,i);
     if (!body || !/^\\[A-Za-z@]+$/.test(name)) return null;
-    for (let j=body.a;j<body.b;) {
-        const esc=escaped(text,j);
-        if (esc) j=esc.end;
-        else if (CODE.test(text[j]) || /[\r\n]/.test(text[j])) {simple=false;break;}
-        else j++;
-    }
+    const transform=relation(text,body,arity);
     return {name:name.slice(1),start:cmd.start,end:body.end,a:body.a,b:body.b,
-        simple:simple && body.b>body.a && body.b-body.a<4096};
+        relation:transform,simple:transform?.type==='literal'};
 }
 
 export function scanFile({path,text},fragment=false) {
@@ -175,7 +171,7 @@ export function scanFile({path,text},fragment=false) {
                 if (def) {
                     end=def.end;
                     const item=push('definition',def,{name:def.name,simple:def.simple && depth===0,hidden:true,
-                        value:def.simple ? decodeRun(text,def.a,def.b).value : ''});
+                        relation:depth===0?def.relation:null,value:def.relation?.value||''});
                     if (item) definitions.push(item);
                 }
             } else if (name==='input' || name==='include') {
@@ -231,8 +227,9 @@ export function scanFile({path,text},fragment=false) {
             } else if (/^[a-zA-Z@]+$/.test(name)) {
                 const call=args(text,cmd);
                 end=call.end;
-                const simple=!call.options.length && (!call.arg || (call.arg.value==='' && call.arg.start===cmd.end));
-                push(simple?'call':'source',call,{...scope,name,bare:!call.arg});
+                const simple=!call.options.length && (!call.arg || call.arg.start===cmd.end || /^[\t ]*$/.test(text.slice(cmd.end,call.arg.start)));
+                const parameter=call.arg?.value?call.arg:null;
+                push(simple?'call':'source',call,{...scope,name,bare:!call.arg,parameter});
             }
             i=segment=Math.max(i+1,end);
         }
@@ -276,7 +273,7 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         }
         active.set(file.path,parsed);
         for (const item of parsed.definitions) {
-            definitions.set(item.name,seenDefs.has(item.name) || !item.simple ? null:item);
+            definitions.set(item.name,seenDefs.has(item.name) || !item.relation ? null:item);
             seenDefs.add(item.name);
         }
         for (const item of parsed.includes) {
@@ -298,12 +295,13 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         for (const original of parsed.nodes) {
             let node=original;
             if (node.kind==='call') {
-                const def=definitions.get(node.name);
-                if (!def) node={...node,kind:'source'};
-                else {
-                    node={...node,kind:'macro',definition:def,value:def.value};
-                    if (!calls.has(node.name)) calls.set(node.name,[]);
-                    calls.get(node.name).push(node);
+                const expansion=expandCall(node,definitions,parsed);
+                node=expansion||{...node,kind:'source'};
+                if (expansion) {
+                    for (const link of node.chain) {
+                        if (!calls.has(link.name)) calls.set(link.name,[]);
+                        calls.get(link.name).push(node);
+                    }
                 }
             } else if (node.kind==='reference' || node.kind==='citation') {
                 node={...node,value:expected(node,labels,bibliography)};

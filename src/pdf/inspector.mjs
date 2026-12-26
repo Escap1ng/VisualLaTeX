@@ -6,7 +6,7 @@ import {compare,summary} from './report.mjs';
 import {raster} from './paper.mjs';
 
 const names={heading:'标题',caption:'图表题',text:'正文',math:'公式',image:'图片',reference:'交叉引用',
-    citation:'文献引用',label:'标签',macro:'宏调用',definition:'宏定义',table:'表格',cell:'单元格',
+    citation:'文献引用',label:'标签',macro:'宏调用',argument:'宏参数',definition:'宏定义',table:'表格',cell:'单元格',
     float:'浮动体',drawing:'TikZ 图形',source:'源码',include:'子文件'};
 export const kindLabel=node=>names[node.kind]||'源码';
 const short=(s,n=260)=>s.length>n?s.slice(0,n)+'…':s;
@@ -98,7 +98,7 @@ export class Inspector {
                     } else this.plain(n);
                     if (n.kind==='heading') this.heading(n);
                 }
-                if (n.kind==='macro') this.macro(n);
+                if (n.kind==='macro'||n.kind==='argument') this.macro(n);
                 if (n.kind==='math') this.card.append(this.main('编辑公式',()=>d.formula(n)));
                 if (n.kind==='label') this.label(n);
                 if (n.kind==='reference'||n.kind==='citation') this.reference(n);
@@ -146,12 +146,12 @@ export class Inspector {
         filter.setAttribute('aria-label','查找文档对象');filter.className='pd-find';
         const list=create('div','pd-list');
         const rendered=complete.map(n=>{
-            const name=n.kind==='macro'||n.kind==='definition'?'\\'+n.name+' '+n.value:
+            const name=n.kind==='macro'||n.kind==='argument'||n.kind==='definition'?'\\'+n.name+' '+n.value:
                 n.keys?.map(k=>k.key).join(', ') || n.image?.file?.value || n.value ||
                 (n.kind==='cell'?'空单元格':n.kind==='math'?index.files.get(n.path).text.slice(n.a,n.b).trim():n.name);
             return {n,name:name||kindLabel(n)};
         });
-        function main(n){return ['heading','macro','math','image','table','drawing','label','reference','citation'].includes(n.kind);}
+        function main(n){return ['heading','macro','argument','math','image','table','drawing','label','reference','citation'].includes(n.kind);}
         let all=false,limit=50;
         const toggle=this.button('全部',()=>{all=!all;limit=50;toggle.textContent=all?'重点':'全部';paint();});
         const paint=()=>{
@@ -178,15 +178,20 @@ export class Inspector {
     }
     macro(node) {
         const d=this.d,index=d.index,def=node.definition;
-        const calls=index.calls.get(node.name)||[];
-        const value=input(node.value);
+        const calls=index.calls.get(def.name)||[];
+        const value=input(node.argValue??node.value);
         const links=create('div','pd-chips');
         for (const [i,item] of calls.slice(0,20).entries()) links.append(this.button('第 '+(i+1)+' 处',()=>d.choose(item,{scroll:true})));
         const apply=shared=>d.change(node,[editMacro(index,node,value.value,shared)],shared?'更新宏定义':'替换本次宏调用');
-        this.card.append(sub('展开自 \\'+node.name),
+        this.card.append(sub(node.chain.map(n=>'\\'+n.name).join(' → ')),
             text(def.path+' 第 '+def.line+' 行 · 索引到 '+calls.length+' 处调用'),
-            code(index.files.get(def.path).text.slice(def.start,def.end)),links,
-            field('显示内容',value),row(this.main('仅改此处',()=>apply(false)),this.button('修改宏定义',()=>apply(true))),
+            ...node.chain.map(n=>code(index.files.get(n.path).text.slice(n.start,n.end))),links);
+        if (node.kind==='argument') {
+            this.card.append(field('本次调用的参数',value),this.main('更新参数',()=>apply(false)),
+                text('只改参数中的文字，保留宏定义和其他调用。'),this.button('定位宏定义',()=>d.source(def)));
+            return;
+        }
+        this.card.append(field('显示内容',value),row(this.main('仅改此处',()=>apply(false)),this.button('修改宏定义',()=>apply(true))),
             text('仅改此处会将此调用替换为带分组的文字。修改定义会影响引用它的全部位置，动态调用也可能受影响。'),
             this.button('定位宏定义',()=>d.source(def)));
     }

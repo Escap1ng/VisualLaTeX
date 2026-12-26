@@ -64,6 +64,32 @@ test('custom computations and ambiguous definitions are source-only',()=>{
         assert.ok(find('source'));
     }
 });
+test('single argument macros patch only the literal argument and preserve surrounding styling',()=>{
+    const {index,find,apply,text}=fixture('\\metric {A\\&B}',[],'\\newcommand{\\metric}[1]{\\textbf{Model #1!}}\r\n');
+    const item=find('argument');
+    assert.equal(item.value,'Model A&B!');
+    assert.equal(item.argValue,'A&B');
+    assert.throws(()=>editMacro(index,item,'New',true));
+    assert.equal(apply(editMacro(index,item,'C & D',false)),text.replace('A\\&B','C \\& D'));
+    for (const def of ['\\newcommand{\\m}[1]{#1 and #1}','\\newcommand{\\m}[1][A]{#1}',
+        '\\newcommand{\\m}[1]{\\ifnum #1=1 Y\\else N\\fi}','\\def\\m#1#2{#1}']) {
+        const f=fixture('\\m{test}',[],def+'\n');
+        assert.equal(f.find('argument'),undefined);
+    }
+});
+test('macro aliases preserve transparent wrappers, share a definition and reject recursive or shadowed paths',()=>{
+    const {index,find,apply,text,model}=fixture('\\alias{} then \\source{}',[],
+        '\\newcommand{\\source}{\\textit{93\\%}} % important\r\n\\newcommand{\\alias}{\\source{}}\r\n');
+    const n=find('macro');
+    assert.deepEqual(n.chain.map(e=>e.name),['alias','source']);
+    assert.equal(index.calls.get('source').length,2);
+    assert.equal(apply(editMacro(index,n,'99%',true)),text.replace('93\\%','99\\%'));
+    model.undo();
+    assert.equal(apply(editMacro(index,n,'95%',false)),text.replace('\\alias{} then','{\\textit{95\\%}} then'));
+    const cycle=fixture('\\src{}',[],'\\newcommand{\\src}{\\alt}\\newcommand{\\alt}{\\src}\n');
+    assert.equal(cycle.find('macro'),undefined);
+    assert.ok(cycle.find('source'));
+});
 test('label references across chapters support a single atomic rename and undo, preserving notes and ignored material',()=>{
     const {index,model,apply,text}=fixture('See \\cref{a, b,  eq:loss } \\ref{eq:loss}. \\input{parts/results}\n% \\label{eq:loss}\n\\verb|\\label{eq:loss}|',[
         {path:'paper/parts/results.tex',text:'\\begin{align}a&=b\\\\\r\nc&=d\\label{eq:loss}\\end{align}\r\n\\input{main}'},

@@ -2,7 +2,7 @@ import {isRun} from './index.mjs';
 import {preparePages,matchStructures} from './anchors.mjs';
 
 const key=(path,line)=>path+'\0'+line;
-const textKind=n=>isRun(n)||['macro','reference','citation'].includes(n.kind);
+const textKind=n=>isRun(n)||['macro','argument','reference','citation'].includes(n.kind);
 function canonical(character) {
     return character.normalize('NFKC').replace(/[\s\u00ad\u200b\ufeff]/gu,'')
         .replace(/[\u2018\u2019`]/gu,"'").replace(/[\u201c\u201d"]/gu,"''")

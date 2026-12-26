@@ -37,7 +37,7 @@ const ASSETS = new Map([
     ...['src/css/style.css', 'src/css/workspace.css', 'src/css/preview.css', 'src/css/visual-math.css',
         'src/css/visual-references-ui.css', 'src/css/studio.css', 'src/css/studio-dialogs.css','src/css/pdf-desk.css']
         .map(name => ['/' + name, [name, 'text/css; charset=utf-8']]),
-    ...['studio','view','input','inspector','report','client','paper','glyphs','anchors','alignment','syntax','index','structures','edits','reflow','spans']
+    ...['studio','view','input','inspector','report','client','paper','glyphs','anchors','alignment','syntax','index','structures','edits','reflow','spans','macros']
         .map(name=>'src/pdf/'+name+'.mjs').map(name=>['/'+name,[name,'text/javascript; charset=utf-8']]),
     ...mathliveAssets,
     ...pdfAssets
