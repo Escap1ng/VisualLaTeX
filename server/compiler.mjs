@@ -52,10 +52,12 @@ async function findExecutable(names, configured, env, beside, portableDirectory)
 
 export async function discoverEngines({env = process.env, toolsDirectory = TOOL_ROOT} = {}) {
     const extension = process.platform === 'win32' ? '.exe' : '';
+    const portableXe = process.platform === 'win32' && !env.VISUALLATEX_TECTONIC && !env.VISUALLATEX_XELATEX
+        ? await executable(path.join(toolsDirectory, 'TinyTeX', 'bin', 'windows', 'xelatex.exe')) : null;
     // An explicit XeLaTeX choice takes priority over automatically found Tectonic.
-    const tectonic = env.VISUALLATEX_XELATEX && !env.VISUALLATEX_TECTONIC ? null
+    const tectonic = portableXe || (env.VISUALLATEX_XELATEX && !env.VISUALLATEX_TECTONIC) ? null
         : await findExecutable(['tectonic' + extension], env.VISUALLATEX_TECTONIC, env, null, path.join(toolsDirectory, 'tectonic'));
-    const xelatex = tectonic ? null : await findExecutable(['xelatex' + extension], env.VISUALLATEX_XELATEX, env);
+    const xelatex = portableXe || (tectonic ? null : await findExecutable(['xelatex' + extension], env.VISUALLATEX_XELATEX, env));
     const gs = await findExecutable(process.platform === 'win32' ? ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'] : ['gs'], env.VISUALLATEX_GHOSTSCRIPT, env, null, path.join(toolsDirectory, 'ghostscript', 'bin'));
     const bibtex = xelatex ? await findExecutable(['bibtex' + extension], env.VISUALLATEX_BIBTEX, env, path.dirname(xelatex)) : null;
     const biber = xelatex ? await findExecutable(['biber' + extension], env.VISUALLATEX_BIBER, env, path.dirname(xelatex)) : null;
@@ -198,6 +200,11 @@ export async function compileProject(project, options = {}) {
     const timeout = setTimeout(() => abort.abort(new CompilationError('编译超时，请检查无限循环或过大的项目', 'COMPILE_TIMEOUT')), Math.max(1, Math.min(timeoutMs, 600000)));
     const env = {...process.env, TECTONIC_UNTRUSTED_MODE: '1', shell_escape: '0', openout_any: 'p', openin_any: 'p',
         TEXMFOUTPUT: outputDirectory, TEXMF_OUTPUT_DIRECTORY: outputDirectory, TMPDIR: jobDirectory, TEMP: jobDirectory, TMP: jobDirectory};
+    // XeTeX runs xdvipdfmx from its distribution. Scope PATH to this child.
+    if (engine.engine === 'xelatex') {
+        const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
+        env[key] = path.dirname(engine.executable) + path.delimiter + (env[key] || '');
+    }
     if (!env.TECTONIC_CACHE_DIR && await stat(path.join(TOOL_ROOT, 'cache')).then(info => info.isDirectory(), () => false)) {
         env.TECTONIC_CACHE_DIR = path.join(TOOL_ROOT, 'cache');
     }
@@ -264,13 +271,17 @@ export async function compileProject(project, options = {}) {
             await run(engine.executable, args);
             const aux = await readFile(path.join(outputDirectory, 'visual-workspace.aux'), 'utf8').catch(() => '');
             const bcf = await access(path.join(outputDirectory, 'visual-workspace.bcf')).then(() => true, () => false);
-            const searchPath = cwd + path.sep + path.delimiter + sourceDirectory + path.sep + path.delimiter;
+            // kpathsea brace-expands absolute TEMP paths. Resolve the staged
+            // project relative to the bibliography tool's working directory.
+            const inputsFrom = directory => [cwd,sourceDirectory].map(folder =>
+                (path.relative(directory,folder) || '.').replace(/\\/g,'/') + '/' + path.delimiter).join('');
             if (bcf) {
                 if (!engine.biber) throw new CompilationError('项目使用 BibLaTeX/Biber，但未找到 biber 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
                 await run(engine.biber, ['--input-directory', outputDirectory, '--output-directory', outputDirectory, 'visual-workspace'], cwd,
-                    {BIBINPUTS: searchPath});
+                    {BIBINPUTS: inputsFrom(cwd)});
             } else if (/\\bibdata\{/.test(aux)) {
                 if (!engine.bibtex) throw new CompilationError('项目使用 BibTeX，但未找到 bibtex 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
+                const searchPath = inputsFrom(outputDirectory);
                 await run(engine.bibtex, ['visual-workspace'], outputDirectory, {BIBINPUTS: searchPath, BSTINPUTS: searchPath});
             }
             await run(engine.executable, args);
