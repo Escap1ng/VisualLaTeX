@@ -11,8 +11,9 @@ export function skipSpace(text,i) {
     return SPACE.exec(text)[0].length+i;
 }
 export function skipComment(text,i) {
-    const n=text.indexOf('\n',i);
-    return n<0 ? text.length : n+1;
+    const breakAt=/\r\n?|\n/g;
+    breakAt.lastIndex=i;
+    return breakAt.exec(text) ? breakAt.lastIndex : text.length;
 }
 export function group(text,at,open='{',close='}') {
     if (text[at]!==open) return null;
@@ -68,6 +69,44 @@ export function args(text,cmd,n=1,optional=true) {
         }
     }
     return {...cmd,end,required,options,arg:required[0]};
+}
+// Only known controls have a known arity. Keep an unknown argument sequence
+// opaque, including groups after %-continued lines. A second argument is not
+// an independent piece of editable prose.
+export function unknownArguments(text,cmd,limit) {
+    const call=args(text,cmd);
+    if (call.end>limit) return {...cmd,end:limit,opaque:true};
+    let end=call.end;
+    while (end<limit) {
+        let i=skipSpace(text,end);
+        while (text[i]==='%' && i<limit) i=skipSpace(text,skipComment(text,i));
+        if (i>=limit || (text[i]!=='{' && text[i]!=='[')) break;
+        if (/\n[ \t]*\n/.test(text.slice(end,i).replace(/\r\n?/g,'\n'))) break;
+        const next=text[i]==='{'?group(text,i):group(text,i,'[',']');
+        if (!next || next.end>limit) return {...cmd,end:limit,opaque:true};
+        end=next.end;
+    }
+    return {...call,end,opaque:end!==call.end};
+}
+
+const conditional=/^if(?:case|cat|csname|defined|dim|eof|false|fontchar|hbox|hmode|inner|mathchar|mmode|num|odd|primitive|true|vbox|vmode|void|x|pdf|pdftex|xetex|luatex|[A-Za-z@]*draft)?$/;
+export const isConditional=(name,flags)=>conditional.test(name)||flags.has(name);
+// Skip the entire branch, regardless of which condition TeX ultimately chose.
+// A false branch can have exactly the same text and line as the chosen one.
+export function conditionalEnd(text,head,limit,flags) {
+    let depth=1;
+    for (let i=head;i<limit;) {
+        if (text[i]==='%') {i=skipComment(text,i);continue;}
+        if (text[i]!=='\\') {i++;continue;}
+        const cmd=command(text,i);
+        if (!cmd) {i++;continue;}
+        i=cmd.end;
+        if (cmd.name==='fi' && --depth===0) return i;
+        if (isConditional(cmd.name,flags)) depth++;
+        if (/^(?:ifdefined|newif|string|noexpand)$/.test(cmd.name))
+            i=command(text,skipSpace(text,i))?.end||i;
+    }
+    return limit;
 }
 export function environment(text,cmd) {
     const open=args(text,cmd,1,false);

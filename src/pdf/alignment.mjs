@@ -79,7 +79,7 @@ function tryMatch(stream,at,pattern) {
 function candidates(stream,n,pattern) {
     if (!pattern || pattern.length>120000 || stream.budget<=0) return [];
     const starts=new Set();
-    for (let i=n.line;i<=Math.min(n.last+1,n.line+2048);i++) {
+    for (let i=n.line;i<=Math.min(n.last+(n.exact?0:1),n.line+2048);i++) {
         const rows=stream.rows.get(key(n.path,i));
         if (rows) for (const r of rows) starts.add(r);
     }
@@ -143,7 +143,7 @@ function assign(stream,index,maps) {
         for (const n of nodes) {
             if (n.hidden || !textKind(n) || !n.value || n.value.length>120000 || stream.budget<=0) continue;
             const code=encode(n.value);
-            const options=candidates(stream,n,code.str);
+            const options=n.typesetAt===null?[]:candidates(stream,n.typesetAt||n,code.str);
             const entry={node:n,code,options};
             if (previous && previous.node.last===n.line) {
                 previous.right=entry;

@@ -70,6 +70,18 @@ test('a tie and missing marks resolve to navigation only, no arbitrary first occ
     assert.equal(locateLine(f.mapped.pages[0],11,640),null);
     assert.equal(align(f.index,{},f.traces).byId.size,0);
 });
+test('title glyphs map through maketitle to the original unique preamble declarations',()=>{
+    const pre='\\title{Data compression}\n\\author{Jade Wu}\n\\date{Winter}\n';
+    const pages=[[['Data compression',5,100],['Jade Wu',5,125],['Winter',5,140],['Winter',6,165]]];
+    const f=fixture('\\maketitle\nWinter',pages,pre);
+    for (const [y,line] of [[100,1],[125,2],[140,3],[165,6]]) {
+        const n=f.index.byId.get(f.hit(14,y).id);
+        assert.equal(n.line,line);
+        assert.equal(f.index.files.get(n.path).text.slice(n.start,n.end),n.value);
+    }
+    assert.equal(fixture('\\maketitle\\maketitle',pages,pre).hit(14,100),null);
+    assert.equal(fixture('\\maketitle',pages,pre+'\\author{Someone}').hit(14,125),null);
+});
 test('different lines with identical text and an embedded reference use the correct local origin',()=>{
     const f=fixture('Same\n\nSame\n\nAt~\\ref{ok} today',[[['Same',2,100],['Same',4,130],['At 1 today',6,150]]],'',{labels:[{key:'ok',number:'1'}]});
     assert.notEqual(f.hit(14,100).id,f.hit(14,130).id);

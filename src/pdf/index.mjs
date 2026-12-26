@@ -1,6 +1,6 @@
 // A lossless, non-executing index. Unrecognised or computed material gets a
 // source anchor, never an invented editable string. Offsets are end-exclusive.
-import {command,args,group,skipComment,skipSpace,math,environment,trim,escaped,
+import {command,args,group,skipComment,skipSpace,math,environment,trim,escaped,unknownArguments,isConditional,conditionalEnd,
     linesOf,lineAt,decodeRun,latexPath,splitKeys,FORMULAS,LABEL,CITE} from './syntax.mjs';
 import {imageOptions,figureInfo,tabular,drawingPoints} from './structures.mjs';
 import {relation,expandCall} from './macros.mjs';
@@ -39,8 +39,9 @@ function definition(text,cmd) {
         relation:transform,simple:transform?.type==='literal'};
 }
 
-export function scanFile({path,text},fragment=false) {
+export function scanFile({path,text},fragment=false,knownFlags=[]) {
     const starts=linesOf(text), nodes=[], definitions=[], tokens=[], includes=[], packages=[];
+    const titleSites=[],metadata=[],flags=new Set(knownFlags),shadowed=new Set();
     let count=0, scopeCounter=0, complete=false, truncated=false;
     const line=offset=>lineAt(starts,offset);
     const push=(kind,span,other={})=>{
@@ -166,6 +167,25 @@ export function scanFile({path,text},fragment=false) {
                 } else {
                     push('source',env,{name:env.name});
                 }
+            } else if (name==='newif') {
+                const flag=command(text,skipSpace(text,end));
+                if (flag?.name.startsWith('if')) {flags.add(flag.name);end=flag.end;}
+            } else if (isConditional(name,flags)) {
+                const operand=name==='ifdefined'?command(text,skipSpace(text,cmd.end)):null;
+                end=conditionalEnd(text,operand?.end||cmd.end,b,flags);
+                const concealed=text.slice(i,end);
+                for (const m of concealed.matchAll(/\\(?:[egx]?def|let|renewcommand|newcommand|providecommand|DeclareRobustCommand)\*?\s*\{?\s*\\([A-Za-z@]+)/g))
+                    shadowed.add(m[1]);
+                if (!scope.hidden) push('source',{start:i,end},{name});
+            } else if (name==='let' || name==='futurelet') {
+                const lhs=command(text,skipSpace(text,end));
+                if (lhs) {
+                    shadowed.add(lhs.name);
+                    let j=skipSpace(text,lhs.end);
+                    if (text[j]==='=') j=skipSpace(text,j+1);
+                    end=Math.min(b,command(text,j)?.end||j+1);
+                    if (!scope.hidden) push('source',{start:i,end},{name});
+                }
             } else if (DEFINITION.test(name)) {
                 const def=definition(text,cmd);
                 if (def) {
@@ -199,6 +219,8 @@ export function scanFile({path,text},fragment=false) {
                         next.role=/caption/.test(name)?'caption':'heading';
                         next.heading=name;
                         next.headingCommand={name,start:cmd.start,end:cmd.start+1+name.length};
+                        if (['title','author','date'].includes(name))
+                            metadata.push({path,name,start:cmd.start});
                         next.container=++scopeCounter;
                     }
                     if (STYLE.test(name)) {
@@ -219,15 +241,16 @@ export function scanFile({path,text},fragment=false) {
             } else if (name==='item' || name==='\\') {
                 end=group(text,skipSpace(text,end),'[',']')?.end||end;
             } else if (SPACING.test(name)) {
+                if (name==='maketitle') titleSites.push({path,line:line(i),last:line(i),exact:true});
                 if (name==='bfseries'||name==='itshape'||name==='normalfont') scope={...scope,style:name};
             } else if (SKIP.test(name)) {
                 const param=args(text,cmd,/^(?:rule|setcounter|setlength|hypertarget)$/.test(name)?2:name==='addcontentsline'?3:1);
                 end=param.end;
                 if (name==='url') push('source',param,{name});
             } else if (/^[a-zA-Z@]+$/.test(name)) {
-                const call=args(text,cmd);
+                const call=unknownArguments(text,cmd,b);
                 end=call.end;
-                const simple=!call.options.length && (!call.arg || call.arg.start===cmd.end || /^[\t ]*$/.test(text.slice(cmd.end,call.arg.start)));
+                const simple=!call.opaque && !call.options.length && (!call.arg || call.arg.start===cmd.end || /^[\t ]*$/.test(text.slice(cmd.end,call.arg.start)));
                 const parameter=call.arg?.value?call.arg:null;
                 push(simple?'call':'source',call,{...scope,name,bare:!call.arg,parameter});
             }
@@ -237,7 +260,7 @@ export function scanFile({path,text},fragment=false) {
     }
     if (text.length>5_000_000) truncated=true;
     else scan(0,text.length,{hidden:!fragment});
-    return {path,text,starts,nodes,tokens,definitions,includes,packages,complete,truncated};
+    return {path,text,starts,nodes,tokens,definitions,includes,packages,titleSites,metadata,shadowed,complete,truncated};
 }
 
 function expected(node,labels,bibliography) {
@@ -258,6 +281,12 @@ function expected(node,labels,bibliography) {
 // each occurrence refers back to a single canonical source file.
 export function buildIndex(files,mainPath,layout={},cache=new Map()) {
     const source=new Map(files.filter(f=>f.kind==='text').map(f=>[f.path,f]));
+    // A custom \newif can be declared in a class and used in a child chapter.
+    // An extra flag only makes indexing more conservative.
+    const flags=new Set();
+    for (const file of source.values()) if (file.text.includes('\\newif'))
+        for (const m of file.text.matchAll(/\\newif\s*\\(if[A-Za-z@]+)/g)) flags.add(m[1]);
+    const flagKey=Array.from(flags).sort().join(' ');
     const active=new Map(), links=[], unresolved=[], definitions=new Map(), seenDefs=new Set();
     const queue=[{path:mainPath,fragment:false}];
     const labels=new Map((layout.labels||[]).map(label=>[label.key,label]));
@@ -267,8 +296,9 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         if (!file || active.has(step.path)) continue;
         const key=step.path+'|'+step.fragment;
         let parsed=cache.get(key);
-        if (parsed?.text!==file.text) {
-            parsed=scanFile(file,step.fragment);
+        if (parsed?.text!==file.text || parsed.flagKey!==flagKey) {
+            parsed=scanFile(file,step.fragment,flags);
+            parsed.flagKey=flagKey;
             cache.set(key,parsed);
         }
         active.set(file.path,parsed);
@@ -289,11 +319,24 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
             if (target && source.has(target)) queue.push({path:target,fragment:false});
         }
     }
+    const sites=[],meta=new Map();
+    for (const parsed of active.values()) {
+        sites.push(...parsed.titleSites);
+        for (const item of parsed.metadata) meta.set(item.name,meta.has(item.name)?null:item);
+        for (const name of parsed.shadowed) definitions.set(name,null);
+    }
     const byId=new Map(), byPath=new Map(), nodes=[], calls=new Map(), byLine=new Map();
     for (const parsed of active.values()) {
         const list=[], lines=new Map();
         for (const original of parsed.nodes) {
             let node=original;
+            if (meta.has(node.heading)) {
+                // Stock LaTeX emits metadata on the line of \maketitle. Keep
+                // its editing range at the original declaration in the preamble.
+                const decl=meta.get(node.heading);
+                const unique=sites.length===1 && decl && decl.path===node.path && decl.start===node.headingCommand.start;
+                node={...node,typesetAt:unique?sites[0]:null};
+            }
             if (node.kind==='call') {
                 const expansion=expandCall(node,definitions,parsed);
                 node=expansion||{...node,kind:'source'};

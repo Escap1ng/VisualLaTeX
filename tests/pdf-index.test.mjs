@@ -64,6 +64,26 @@ test('custom computations and ambiguous definitions are source-only',()=>{
         assert.ok(find('source'));
     }
 });
+test('hidden conditionals, aliases and unknown extra arguments never become editable runs',()=>{
+    const pre='\\newif\\ifshow\\newcommand{\\score}{42}\r\n';
+    const f=fixture('First. \\ifshow \\iffalse Dummy\\fi Alpha \\else Alpha\\fi End.\r\n'+
+        '\\unknown{a}{b}% keep\r\n{c}\\other[1]{d}{e}\r\n'+
+        '\\iftrue\\renewcommand{\\score}{Changed}\\fi\\score{}',[],pre);
+    assert.deepEqual(f.index.nodes.filter(n=>n.kind==='text').map(n=>n.value),['First.','End.']);
+    assert.equal(f.find('macro'),undefined);
+    assert.ok(f.index.nodes.filter(n=>n.kind==='source').length>=5);
+    const s=fixture('\\let\\score=\\different \\score{}',[],pre);
+    assert.equal(s.find('macro'),undefined);
+    assert.equal(s.index.definitions.get('score'),null);
+    const t=fixture('\\ifdefined\\ifshow X\\fi Right.',[],pre);
+    assert.deepEqual(t.index.nodes.filter(n=>n.kind==='text').map(n=>n.value),['Right.']);
+    const u=fixture('\\input{part}',[{path:'paper/part.tex',text:'\\ifshow X\\else Y\\fi Visible.'}],pre);
+    assert.deepEqual(u.index.nodes.filter(n=>n.kind==='text').map(n=>n.value),['Visible.']);
+});
+test('CR-only source comments and verbatim spans stop at the correct physical line',()=>{
+    const parsed=scanFile({path:'one.tex',text:'First% test\r\\verb|\\ref{x}|Last.\r'},true);
+    assert.deepEqual(parsed.nodes.map(n=>[n.kind,n.line,n.value||'']),[['text',1,'First'],['source',2,''],['text',2,'Last.']]);
+});
 test('single argument macros patch only the literal argument and preserve surrounding styling',()=>{
     const {index,find,apply,text}=fixture('\\metric {A\\&B}',[],'\\newcommand{\\metric}[1]{\\textbf{Model #1!}}\r\n');
     const item=find('argument');
