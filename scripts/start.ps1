@@ -11,7 +11,9 @@ if ($LASTEXITCODE -ne 0 -or -not $versionMatch.Success -or [int]$versionMatch.Gr
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $toolsRoot = Join-Path $projectRoot '.tools'
 $tectonicExe = Join-Path $toolsRoot 'tectonic\tectonic.exe'
+$xeExe = Join-Path $toolsRoot 'TinyTeX\bin\windows\xelatex.exe'
 $ghostscriptExe = Join-Path $toolsRoot 'ghostscript\bin\gswin64c.exe'
+if (-not $env:VISUALLATEX_TECTONIC -and -not $env:VISUALLATEX_XELATEX -and (Test-Path -LiteralPath $xeExe -PathType Leaf)) { $env:VISUALLATEX_XELATEX = $xeExe }
 if (-not $env:VISUALLATEX_TECTONIC -and -not $env:VISUALLATEX_XELATEX -and (Test-Path -LiteralPath $tectonicExe -PathType Leaf)) { $env:VISUALLATEX_TECTONIC = $tectonicExe }
 if (-not $env:VISUALLATEX_GHOSTSCRIPT -and (Test-Path -LiteralPath $ghostscriptExe -PathType Leaf)) { $env:VISUALLATEX_GHOSTSCRIPT = $ghostscriptExe }
 if (-not $env:TECTONIC_CACHE_DIR) {

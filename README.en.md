@@ -28,6 +28,7 @@
 <p align="center">
   <a href="#overview">Overview</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#direct-pdf-editing">Direct PDF editing</a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#development">Development</a> ·
   <a href="#contributing">Contributing</a> ·
@@ -60,13 +61,24 @@ The sample project contains `main.tex`, `references.bib` and `drawing.ps`. The s
 | Mode | Open or start | Available |
 | --- | --- | --- |
 | Static page | Open `index.html`, or visit GitHub Pages | Visual and source editing, multi-file projects, import/export, local drafts; no compilation |
-| Local service | `node server/server.mjs`, or `scripts/start.ps1` on Windows | Everything in the static page, plus LaTeX / PostScript compilation, PDF preview and export |
+| Local service | `node server/server.mjs`, or `Start.cmd` on Windows | Everything in the static page, plus direct PDF editing, compilation, preview and export |
 
 Open `index.html` when you only need to edit; start the local service below for compilation, preview or PDF export.
 
 ### Windows
 
-Install [Node.js 22 or newer](https://nodejs.org/en/download), unpack this project and run PowerShell in its directory:
+Install [Node.js 22 or newer](https://nodejs.org/en/download) and unpack the project. With XeLaTeX on PATH, double-click `Start.cmd`. The launcher opens its own loopback address and reports a temporary port if the preferred one is occupied.
+
+For Chinese direct editing, use an existing TeX Live distribution or run the following PowerShell commands in the project folder.
+
+```powershell
+.\scripts\setup-xelatex.ps1
+.\Start.cmd
+```
+
+The first command downloads and verifies TinyTeX and [pinned CJK packages](scripts/chinese-packages.json) in `.tools/TinyTeX`. The direct editor renders pages with bundled PDF.js. Ghostscript is optional for this mode.
+
+For the original Tectonic and Ghostscript configuration, use the following commands.
 
 ```powershell
 .\scripts\setup-windows.ps1
@@ -97,7 +109,7 @@ Tectonic downloads missing TeX support files on first use and caches them for la
 2. Select a complete LaTeX document such as `main.tex` and edit text, headings and formatting in Visual editing; click formulas, references or labels to edit them. Switch to Source editing for custom macros and complex structures, then return to visual editing.
 3. Download the current file, or export the entire project as ZIP including its resources.
 4. Select a compile target: a complete LaTeX main document, or a `.ps` / `.eps` file, then compile/render with the button or Ctrl/Cmd+Enter.
-5. Inspect the generated PDF and export it with Export PDF. The PDF pane displays the result; modify content in the editor. Failed compilation keeps engine logs available, and running tasks can be cancelled.
+5. Inspect the generated PDF and export it with Export PDF. For LaTeX projects, you can also open the direct PDF editor from the preview. Failed compilation keeps engine logs available, and running tasks can be cancelled.
 
 Source changes mark an older PDF as stale. Export recompiles current content before downloading, so an older result is never mistaken for the latest version. Failed compilation keeps the previous preview and leaves the source editable.
 
@@ -106,6 +118,16 @@ With Ghostscript installed, pages are displayed as images using Previous/Next co
 Direct `file://` pages and GitHub Pages remain editing-only. Browser drafts are isolated by origin: export a ZIP from the old offline page before switching to the local service, then import it there.
 
 Opening a folder or project replaces the current workspace after confirmation. Adding individual files preserves existing files and assigns new names to duplicates. Renaming a path does not rewrite existing `\input` paths, image paths or citation keys automatically.
+
+## Direct PDF editing
+
+Open a trusted LaTeX project on the local service. Choose its main file and select **PDF 直编**. Click a paragraph to type, drag to format text, click a formula to launch MathLive or drag an image handle to resize it. The source tab takes you back to the original file and can locate a selection on the page.
+
+![A selected value traced back through a macro alias in the Chinese paper](screenshots/pdf-macro.png)
+
+Keystrokes update source ranges. The immediate text layer and incremental previews are provisional. Export requires a complete build of the current revision. Ambiguous content can be edited in source. The original LaTeX project is required for direct editing.
+
+Run `node scripts/pack-examples.mjs` and import the resulting ZIPs from `test-results/examples/`. The [detailed guide in Chinese](docs/pdf-editing.md) covers examples, editing boundaries and tests.
 
 ## Capabilities
 
@@ -126,6 +148,7 @@ Opening a folder or project replaces the current workspace after confirmation. A
 | LaTeX compilation | Local service only: Tectonic or XeLaTeX with project files, resources, references and bibliography processing |
 | PostScript rendering | Local service only: Ghostscript converts PS/EPS to PDF; EPS uses BoundingBox cropping |
 | PDF preview and export | Local service only: target selection, cancellation, logs, stale-result tracking and current-source export |
+| Direct PDF editing | Text and styles, headings, math, simple macros, labels, tables, figures, numeric TikZ coordinates, checkpoints, verified layout trials |
 
 Reference displays use section titles, label keys and BibTeX metadata such as authors, titles and years to identify targets. They do not claim to show compiled citation numbers or page numbers. The compiled PDF determines final numbering, bibliography style and typesetting.
 
@@ -157,7 +180,7 @@ The encoding button in the status bar explicitly switches UTF-8 / Latin-1. Chara
 - **Drafts and backups**: browser storage quotas are set by the browser and may be smaller than the import limit. Export ZIP backups for larger projects; undo history is session-local.
 - **Source fidelity**: UTF-8 BOM, original line endings and untouched LaTeX blocks are preserved. Visually edited regions are regenerated as LaTeX.
 - **ZIP metadata**: project name, main file and active file are stored in the ZIP comment without reserving or replacing any user filename. Third-party repacking may remove these settings; project source and resources can still be imported.
-- **Compilation**: explicit, with a default 180-second timeout; initial support-file downloads may take longer. Fix errors and compile again; logs include file names and line numbers reported by the engine.
+- **Compilation** is manual in the workspace. Direct editing enables automatic typesetting by default. The standard timeout is 180 seconds and the engine log includes reported source locations.
 - **Toolchain**: Tectonic performs TeX/BibTeX passes automatically. BibLaTeX/Biber projects should use XeLaTeX with Biber installed. CJK and custom fonts must be available to the toolchain. Packages requiring shell escape, such as some minted workflows, are unsupported.
 - **Fonts**: with Tectonic 0.17.0 and the default ctex/Fandol fonts, the tested Chinese PDF looked correct but copied or extracted text had incorrect character mappings. On Windows with the corresponding system fonts installed, explicitly using `\usepackage[UTF8,fontset=windows]{ctex}` restored text copying in the tested sample. The application never changes project font settings automatically; other platforms and font combinations need separate verification.
 - **Service boundary**: the service binds only to loopback and validates Host, Origin and a session token. Temporary project directories are removed after jobs finish. Tectonic uses `--untrusted`, XeLaTeX disables shell escape, and Ghostscript uses `SAFER`. These options **are not an operating-system sandbox**: compile trusted local projects, and do not expose this service as a public compilation server.
@@ -165,30 +188,17 @@ The encoding button in the status bar explicitly switches UTF-8 / Latin-1. Chara
 
 ## Development
 
-Node.js 22+, no npm installation:
+Run the same syntax, smoke, regression and source preservation checks as CI with Node.js 22 or later. No npm packages are required.
 
 ```bash
-node --check src/js/main.js
-node --check src/js/workspace.js
-node --check src/js/project-model.js
-node --check src/js/project-archive.js
-node --check src/js/preview.js
-node --check src/js/visual-math.js
-node --check src/js/visual-references.js
-node --check src/js/visual-references-ui.js
-node --check vendor/mathlive/mathlive.min.js
-node --check server/compiler.mjs
-node --check server/pdf-preview.mjs
-node --check server/server.mjs
-node tests/smoke.mjs
-node --test
+node scripts/verify.mjs
 ```
 
-Tests cover source round-trips, HTML injection, draft migration, multi-file history, reference indexes, PostScript/resource bytes, ZIP integrity, compiler processes and service boundaries, cancellation and stale results, and real UI event handlers. New regressions cover display-only formula/reference changes preserving source, edits confined to the selected reference command, math delimiters, environments and labels, legacy draft snapshot migration, visual reference interactions, and the local server's script/font allowlist. Regular tests use simulated engines and do not need the toolchain. The minimal DOM model does not verify browser layout or actual TeX/PS typesetting.
+Tests cover source round-trips, HTML injection, draft migration, multi-file history, reference indexes, PostScript/resource bytes, ZIP integrity, compiler processes and service boundaries, cancellation and stale results, and real UI event handlers. New regressions cover display-only formula/reference changes preserving source, edits confined to the selected reference command, math delimiters, environments and labels, legacy draft snapshot migration, visual reference interactions, and the local server's script/font allowlist. Tests using XeLaTeX are skipped when the engine is unavailable. Simulated engine tests still run. Browser layout is checked separately.
 
 The pinned MathLive scripts, styles, fonts and license are in `vendor/mathlive/`. Its [manifest.json](vendor/mathlive/manifest.json) records the version, download source, package integrity and each file's SHA-256. These assets load locally without a CDN.
 
-See the [browser acceptance checklist](tests/browser-acceptance.md) for manual end-to-end validation. Actual engine validation in this iteration used Tectonic and Ghostscript; the XeLaTeX path has not yet been verified against a real distribution.
+See the [browser acceptance checklist](tests/browser-acceptance.md). For the optional direct editor suite, provide Playwright, Chromium or Edge and a Chinese-capable XeLaTeX installation, then run `node scripts/check-pdf-browser.mjs --evidence`. The script launches an isolated profile and a temporary loopback server.
 
 CI checks pushes and pull requests on `main` / `dev`; deployment and releases run after checks pass.
 
@@ -204,9 +214,12 @@ The static page depends only on `index.html`, `src/` and `vendor/`; `server/`, `
 | `src/js/project-model.js` | Source, project state, history and reference indexes |
 | `src/js/project-archive.js` | Dependency-free ZIP reader/writer |
 | `src/js/visual-math.js` | Formula typesetting and graphical input |
-| `src/js/visual-references.js` | Reference semantics and indexes |
+| `src/js/visual-references.js` | Reference display and editing using the project model’s shared index |
 | `src/js/visual-references-ui.js` | Reference editing dialog |
 | `src/js/preview.js` | Compilation state, PDF preview and export |
+| `src/pdf/`, `src/css/pdf-desk.css` | Direct interaction, source mapping, range edits and layout checks |
+| `server/sync-map.mjs`, `server/incremental.mjs` | SyncTeX, diagnostics and incremental previews |
+| `examples/` | Multi-file paper and figure layout fixtures |
 | `src/css/style.css` | Base LaTeX document typography |
 | `src/css/workspace.css` | File workspace and editing area |
 | `src/css/preview.css` | PDF preview and compile toolbar |
@@ -226,7 +239,7 @@ The static page depends only on `index.html`, `src/` and `vendor/`; `server/`, `
 
 ## Contributing
 
-Issues and pull requests are welcome. When reporting a problem, include the version, operating system and browser version, reproduction steps, and the compilation log or console errors. For code changes, open an issue first to describe the scenario and avoid duplicate work. Before submitting a PR, run `node tests/smoke.mjs` and `node --test`, and describe your verification in the PR. Submitting a PR means you agree to distribute your contribution under this repository's license.
+Issues and pull requests are welcome. When reporting a problem, include the version, operating system and browser version, reproduction steps, and the compilation log or console errors. For code changes, open an issue first to describe the scenario and avoid duplicate work. Before submitting a PR, run `node scripts/verify.mjs`, and describe your verification in the PR. Submitting a PR means you agree to distribute your contribution under this repository's license.
 
 ## Version history
 
@@ -247,3 +260,5 @@ Issues and pull requests are welcome. When reporting a problem, include the vers
 ## License
 
 Project code uses [Apache-2.0](LICENSE). VisualLaTeX was created by Escap1ng, and Studio extends it. Bundled MathLive 0.111.1 uses the [MIT license](vendor/mathlive/LICENSE.txt); its notice is included in the source archive.
+
+Bundled PDF.js 5.6.205 uses [Apache-2.0](vendor/pdfjs/LICENSE). Its [manifest](vendor/pdfjs/manifest.json) lists file checksums. Fonts, CMaps and decoders include their own license notices.

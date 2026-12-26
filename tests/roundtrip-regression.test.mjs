@@ -102,6 +102,20 @@ test('editing one paragraph does not modify adjacent raw environments or documen
     assert.equal(f.context.domToLatex(), tex.replace('Original paragraph.', 'Edited paragraph.'));
 });
 
+test('resizing an imported image leaves its preceding caption, label, whitespace and line endings alone', () => {
+    const body = ['','\\begin{figure}[ht]', '\\centering', '\\caption{A {nested} caption above}', '\\label{fig:above}',
+        '  \\includegraphics[ width = .84\\textwidth ]{timing.pdf}', '\\end{figure}', ''].join('\r\n');
+    const tex = documentWith(body);
+    const f = fixture();
+    f.context.applyImportedTex(tex, 'paper.tex');
+    const image = f.editor.querySelector('img');
+    assert.ok(image);
+    image.setAttribute('data-width','.85');
+    assert.equal(f.context.domToLatex(),tex.replace('.84','.85'));
+    image.setAttribute('data-caption','Still above');
+    assert.equal(f.context.domToLatex(),tex.replace('.84','.85').replace('A {nested} caption above','Still above'));
+});
+
 test('source-looking HTML remains text and cannot create active elements on import', () => {
     const tex = documentWith('\n<img src=x onerror="bad()">\n<script>bad()</script>\n');
     const f = fixture();

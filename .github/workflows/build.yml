@@ -17,19 +17,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: JS 语法检查
-        shell: pwsh
-        run: |
-          foreach ($file in @('src/js/main.js', 'src/js/workspace.js', 'src/js/project-model.js', 'src/js/project-archive.js', 'src/js/preview.js', 'src/js/visual-math.js', 'src/js/visual-references.js', 'src/js/visual-references-ui.js', 'vendor/mathlive/mathlive.min.js', 'server/compiler.mjs', 'server/pdf-preview.mjs', 'server/server.mjs')) {
-            node --check $file
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - name: 冒烟检查
-        run: node tests/smoke.mjs
-
-      - name: 编辑、编译服务与预览回归测试
-        run: node --test
+      - name: 验证待发布的同一提交
+        run: node scripts/verify.mjs
 
       # 工具链由用户自行安装，不将第三方引擎二进制打入源码包。
       - name: 打包项目为 zip
@@ -38,8 +27,8 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $name = "VisualLaTeX-$tag"
           New-Item -ItemType Directory -Path $name -Force | Out-Null
-          Copy-Item index.html, LICENSE, README.md, README.en.md -Destination $name
-          Copy-Item src, server, scripts, vendor, screenshots, tests -Destination $name -Recurse
+          Copy-Item index.html, LICENSE, README.md, README.en.md, Start.cmd -Destination $name
+          Copy-Item src, server, scripts, vendor, screenshots, tests, examples, assets, docs -Destination $name -Recurse
           Compress-Archive -Path $name -DestinationPath "$name.zip"
 
       - name: 发布到 GitHub Release

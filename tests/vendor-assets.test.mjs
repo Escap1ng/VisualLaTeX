@@ -3,6 +3,20 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 
+test('offline PDF.js distribution, worker, CMaps, fonts and license notices match the manifest', async () => {
+    const root = new URL('../vendor/pdfjs/',import.meta.url);
+    const manifest = JSON.parse(await readFile(new URL('manifest.json',root),'utf8'));
+    assert.equal(manifest.version,'5.6.205');
+    for (const file of ['LICENSE','cmaps/LICENSE','standard_fonts/LICENSE_FOXIT','standard_fonts/LICENSE_LIBERATION',
+        'wasm/LICENSE_OPENJPEG','build/pdf.min.mjs','build/pdf.worker.min.mjs']) {
+        assert.ok(manifest.files.some(entry=>entry.path === file),file);
+    }
+    for (const {path,sha256} of manifest.files) {
+        assert.ok(!path.includes('..'));
+        assert.equal(createHash('sha256').update(await readFile(new URL(path,root))).digest('hex'),sha256,path);
+    }
+});
+
 test('bundled math renderer and every font match the verified package manifest', async () => {
     const root = new URL('../vendor/mathlive/', import.meta.url);
     const manifest = JSON.parse(await readFile(new URL('manifest.json', root), 'utf8'));

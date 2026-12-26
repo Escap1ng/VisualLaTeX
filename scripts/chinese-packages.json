@@ -1,0 +1,68 @@
+[
+  {
+    "name": "ctex",
+    "revision": 81596,
+    "sha512": "7644e05f8988dd25d0585bf73ff24ac50d680d2d9ef08d1e73b76d51cc49e7cef17ddda3e9a7695b8896bff3c376f5ad2e12a8e7a1b7ae59e8d384d5adc17550",
+    "relocated": true
+  },
+  {
+    "name": "xecjk",
+    "revision": 81597,
+    "sha512": "dd252f2119e799c0bfc16d40f2b90b77c1414f9cb5d1e1716563e4e8c54958473877fd86dc786b37c424ff50a1d09ab0d48a1a1c9f0653c975b7406f80629dcb",
+    "relocated": true
+  },
+  {
+    "name": "zhnumber",
+    "revision": 80458,
+    "sha512": "0df6b3ca0aa9e503696ea0b60bd92490d522ea5e0fd8d771d14245538c019216642db986bd1c5679233f7304251da1223ca2491a3da093bf0f893d12344df72b",
+    "relocated": true
+  },
+  {
+    "name": "everyhook",
+    "revision": 35675,
+    "sha512": "56547973d184de21ff5d6d3eaf1baf9b8cdbcf93307c31fbbcf658350ef0d441509ce359266ea6f962ef9b40b1680b47e4c14a822aa043ab8174ab0610df1665",
+    "relocated": true
+  },
+  {
+    "name": "cjk",
+    "revision": 60865,
+    "sha512": "b13712912e479dab68cab9027042be8cb11047ebf9c034f532c857e83d28f19dfea5a1748685cfe1847c7372f2d0982f79736525694d937c88962c5262094585",
+    "relocated": true
+  },
+  {
+    "name": "cjkpunct",
+    "revision": 81623,
+    "sha512": "245804145e5579f1c974f67db53422996197175c3fd1b352568552fcd6c8bf4af7b6958ff71b46866ba3f2697e8828d04f987dcbaa87ce1eafab6a4e0e303862",
+    "relocated": true
+  },
+  {
+    "name": "adobemapping",
+    "revision": 66552,
+    "sha512": "363f7fd337e5a34737608a2bc37521bb526ce726f5c9b5b4d08416e534448306002bc7af1be3f5e6fefcaba16ffc2260c4dea8a486d44dbccad577fb04d6da5b",
+    "relocated": true
+  },
+  {
+    "name": "xcjk2uni",
+    "revision": 54958,
+    "sha512": "db0be3360dc3d6373866c9d27900f8dba9353bcf92d219f9f0b82532e2855210230a06b87d1ab6eef7e1f96c54e46884e6827395affb9375120b7cf8d2fbb99b",
+    "relocated": true
+  },
+  {
+    "name": "xpinyin",
+    "revision": 80459,
+    "sha512": "6f3774574dd71e5d02ad330b84b8743435993dc9d78980b3034b840530ea08b53a2d42ff66bb890d5146e05eac859435318c85dafb63ea821f6fe2833ed8b03d",
+    "relocated": true
+  },
+  {
+    "name": "zhmetrics",
+    "revision": 79618,
+    "sha512": "351dea4f4a8d09945d5bfac4abf605b06697a6666463bf968068dfc3b034c0cbd137a2856847ef692351162da88f3d9da07eae4b6d25c1930ebaed16c0c8a728",
+    "relocated": true
+  },
+  {
+    "name": "yinshui",
+    "revision": 81558,
+    "sha512": "56c3163c4013b8d83e878f30b5d00ee6a03726e597dbc935e9363282b6b89028d77a4fac38fa427770dec11e3510725998cc136689cf638a1137575e272168f4",
+    "relocated": true
+  }
+]

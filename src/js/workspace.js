@@ -86,33 +86,46 @@ function defaultWorkspace() {
 }
 
 function workspaceBytes(file) {
-    if (file.kind === 'binary') return Uint8Array.from(atob(file.base64), c => c.charCodeAt(0));
-    if (file.encoding === 'latin1') {
-        if (Array.from(file.text).some(c => c.charCodeAt(0) > 255)) throw new Error('Latin-1 文件含无法编码的字符，请先转换为 UTF-8。');
-        return Uint8Array.from(file.text, c => c.charCodeAt(0));
+    const binary = file.kind === 'binary';
+    if (!binary && file.encoding !== 'latin1') return new TextEncoder().encode(file.text);
+    if (binary && Uint8Array.fromBase64) return Uint8Array.fromBase64(file.base64);
+    const text = binary ? atob(file.base64) : file.text;
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code > 255) throw new Error('Latin-1 文件含无法编码的字符，请先转换为 UTF-8。');
+        bytes[i] = code;
     }
-    return new TextEncoder().encode(file.text);
+    return bytes;
 }
 
-function workspaceFile(path, bytes) {
+function byteString(bytes) {
+    // TextDecoder('latin1') treats 0x80–0x9f as Windows-1252.
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return text;
+}
+
+const workspaceUtf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+function detectWorkspaceType(path, bytes) {
     const binaryFormat = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|woff2?|ttf|otf|zip|gz|7z|rar)$/i.test(path);
     const binaryEPS = bytes.length >= 4 && bytes[0] === 0xc5 && bytes[1] === 0xd0 && bytes[2] === 0xd3 && bytes[3] === 0xc6;
     if (!binaryFormat && !binaryEPS) {
         try {
-            const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+            const text = workspaceUtf8.decode(bytes);
             // Custom TeX packages and project support files may use arbitrary
             // extensions. Detect readable UTF-8 without restricting their names.
-            if (!/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(text)) return {path, kind: 'text', text, encoding: 'utf-8'};
+            if (!/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(text)) return {type: 'utf-8', text};
         } catch (_) { /* PostScript commonly uses an 8-bit text encoding. */ }
-        if (/\.(ps|eps)$/i.test(path) && !bytes.includes(0)) {
-            let text = '';
-            for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-            return {path, kind: 'text', text, encoding: 'latin1'};
-        }
+        if (/\.(ps|eps)$/i.test(path) && !bytes.includes(0)) return {type: 'latin1'};
     }
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return {path, kind: 'binary', base64: btoa(binary)};
+    return {type: 'binary'};
+}
+
+function workspaceFile(path, bytes, {type, text} = detectWorkspaceType(path, bytes)) {
+    if (type === 'binary') return {path, kind: 'binary', base64: bytes.toBase64?.() ?? btoa(byteString(bytes))};
+    text ??= type === 'latin1' ? byteString(bytes) : workspaceUtf8.decode(bytes);
+    return {path, kind: 'text', text, encoding: type};
 }
 
 function workspaceArchiveFiles(entries, fileTypes) {
@@ -135,31 +148,17 @@ function workspaceArchiveFiles(entries, fileTypes) {
         }
     }
     return entries.map(({path, bytes}, index) => {
-        const detected = workspaceFile(path, bytes);
         const record = types.get(index);
         if (!record || record[2] !== bytes.length ||
             record[3] !== ProjectArchive.crc32(new TextEncoder().encode(path)) ||
-            record[4] !== ProjectArchive.crc32(bytes)) return detected;
-        let restored;
+            record[4] !== ProjectArchive.crc32(bytes)) return workspaceFile(path, bytes);
         try {
-            if (record[1] === 'binary') {
-                let binary = '';
-                for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-                restored = {path, kind: 'binary', base64: btoa(binary)};
-            } else {
-                let text;
-                if (record[1] === 'utf-8') text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-                else {
-                    text = '';
-                    for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-                }
-                restored = {path, kind: 'text', text, encoding: record[1]};
-            }
+            const restored = workspaceFile(path, bytes, {type: record[1]});
             // Metadata is a hint, never permission for lossy decoding.
             const encoded = workspaceBytes(restored);
             if (encoded.length === bytes.length && encoded.every((byte, offset) => byte === bytes[offset])) return restored;
         } catch (_) { /* Invalid text metadata falls back to normal byte detection. */ }
-        return detected;
+        return workspaceFile(path, bytes);
     });
 }
 
@@ -219,7 +218,9 @@ class WorkspaceController {
         return original.includes('\r\n') && !/(^|[^\r])\n/.test(original) ? value.replace(/\r?\n/g, '\r\n') : value;
     }
     sync(group = false) {
-        if (this.loading || !this.mode) return;
+        // PDF editing owns the model while open. A late save from the hidden
+        // source or visual pane must not write its old contents back.
+        if (this.loading || this.pdfActive || !this.mode) return;
         const file = this.model.get();
         if (!file || file.kind !== 'text') return;
         const text = this.mode === 'visual' ? this.core.exportVisual() : this.sourceValue(this.ui.sourceArea.value, file.text);
@@ -330,13 +331,28 @@ class WorkspaceController {
         const fileTypes = [];
         this.model.list().forEach((file, index) => {
             const bytes = entries[index].bytes;
-            const detected = workspaceFile(file.path, bytes);
-            if (detected.kind === file.kind && detected.encoding === file.encoding) return;
-            fileTypes.push([index, file.kind === 'binary' ? 'binary' : file.encoding, bytes.length,
+            const type = file.kind === 'binary' ? 'binary' : file.encoding;
+            if (detectWorkspaceType(file.path, bytes).type === type) return;
+            fileTypes.push([index, type, bytes.length,
                 ProjectArchive.crc32(new TextEncoder().encode(file.path)), ProjectArchive.crc32(bytes)]);
         });
         if (fileTypes.length) metadata.fileTypes = fileTypes;
         return JSON.stringify(metadata);
+    }
+    download(blob, name) {
+        const url = URL.createObjectURL(blob);
+        try {
+            const a = document.createElement('a');
+            a.href = url; a.download = name;
+            document.body.appendChild(a);
+            try { a.click(); } finally { a.remove(); }
+        } finally { setTimeout(() => URL.revokeObjectURL(url), this.pdfActive ? 30000 : 1000); }
+    }
+    exportProject() {
+        const entries = this.exportEntries();
+        const bytes = ProjectArchive.writeZip(entries, {comment: this.exportComment(entries)});
+        const name = (this.model.name || 'project').replace(/[\\/:*?"<>|]/g, '_') + '.zip';
+        this.download(new Blob([bytes], {type: 'application/zip'}), name);
     }
 }
 
@@ -422,6 +438,7 @@ function initWorkspace() {
         $('btnFiles').setAttribute('aria-expanded', 'false');
         $('btnOutline').setAttribute('aria-expanded', 'false');
     }
+    app.jumpToSource=jump;
     function panels() {
         $('fileTree').replaceChildren();
         for (const file of app.model.list()) {
@@ -633,17 +650,13 @@ function initWorkspace() {
     bind('setMainFile', () => { app.sync(); app.model.mainPath = app.model.activePath; app.persist(); panels(); notify('已设为项目主文件'); });
     bind('btnNewProject', async () => { if (await workspaceConfirm('新建项目会替换本机当前草稿，请先导出备份。继续？')) app.replaceProject(defaultWorkspace()); });
 
-    function download(bytes, name, type = 'application/octet-stream') {
-        const url = URL.createObjectURL(new Blob([bytes], {type}));
-        const a = document.createElement('a'); a.href = url; a.download = name;
-        document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-    bind('btnDownload', () => { app.sync(); const file = app.model.get(); if (file) download(workspaceBytes(file), file.path.split('/').pop()); });
+    bind('btnDownload', () => {
+        app.sync();
+        const file = app.model.get();
+        if (file) app.download(new Blob([workspaceBytes(file)], {type: 'application/octet-stream'}), file.path.split('/').pop());
+    });
     bind('btnExportProject', () => {
-        const entries = app.exportEntries();
-        const bytes = ProjectArchive.writeZip(entries, {comment: app.exportComment(entries)});
-        download(bytes, (app.model.name || 'project').replace(/[\\/:*?"<>|]/g, '_') + '.zip', 'application/zip');
+        app.exportProject();
         notify('项目 ZIP 已导出，包含所有源码和资源文件');
     });
     bind('btnCopy', async () => {

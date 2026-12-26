@@ -21,6 +21,13 @@ const mathliveAssets = mathliveManifest.files.flatMap(({path}) => {
     const type = mathliveTypes.get(path) || (/^fonts\/[A-Za-z0-9_-]+\.woff2$/.test(path) ? 'font/woff2' : null);
     return type ? [['/vendor/mathlive/' + path, ['vendor/mathlive/' + path, type]]] : [];
 });
+const pdfManifest = JSON.parse(await readFile(new URL('../vendor/pdfjs/manifest.json',import.meta.url),'utf8'));
+const pdfAssets = pdfManifest.files.flatMap(({path}) => {
+    const script = /^(?:build\/pdf(?:\.worker)?\.min\.mjs|wasm\/openjpeg_nowasm_fallback\.js)$/.test(path);
+    const data = /^(?:cmaps\/[\w-]+\.bcmap|standard_fonts\/[\w-]+\.(?:pfb|ttf)|wasm\/[\w-]+\.wasm)$/.test(path);
+    const type = script ? 'text/javascript; charset=utf-8' : path.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream';
+    return script || data ? [['/vendor/pdfjs/' + path,['vendor/pdfjs/' + path,type]]] : [];
+});
 const ASSETS = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/index.html', ['index.html', 'text/html; charset=utf-8']],
@@ -28,9 +35,12 @@ const ASSETS = new Map([
         'src/js/visual-math.js', 'src/js/visual-references.js', 'src/js/visual-references-ui.js']
         .map(name => ['/' + name, [name, 'text/javascript; charset=utf-8']]),
     ...['src/css/style.css', 'src/css/workspace.css', 'src/css/preview.css', 'src/css/visual-math.css',
-        'src/css/visual-references-ui.css', 'src/css/studio.css', 'src/css/studio-dialogs.css']
+        'src/css/visual-references-ui.css', 'src/css/studio.css', 'src/css/studio-dialogs.css','src/css/pdf-desk.css']
         .map(name => ['/' + name, [name, 'text/css; charset=utf-8']]),
-    ...mathliveAssets
+    ...['studio','view','input','inspector','report','client','paper','glyphs','anchors','alignment','syntax','index','structures','edits','reflow','flow','spans','macros']
+        .map(name=>'src/pdf/'+name+'.mjs').map(name=>['/'+name,[name,'text/javascript; charset=utf-8']]),
+    ...mathliveAssets,
+    ...pdfAssets
 ]);
 
 function error(message, status = 400, code = 'INVALID_REQUEST') {
@@ -151,13 +161,16 @@ export function createWorkspaceServer({
                     // Recheck after the asynchronous upload to prevent two jobs
                     // from passing the concurrency check at the same time.
                     if ([...jobs.values()].some(job => job.active)) throw error('已有编译任务正在运行。', 409, 'COMPILER_BUSY');
+                    const interactive=payload.kind==='latex' && payload.interactive===true;
+                    const base=interactive && typeof payload.baseJob==='string' ? jobs.get(payload.baseJob) : null;
+                    const checkpoint=base?.state==='succeeded' && base.mainPath===payload.mainPath ? base.checkpoint : null;
                     while (jobs.size >= maxJobs) {
                         const oldest = [...jobs.values()].find(job => !job.active);
                         if (!oldest) throw error('编译服务繁忙。', 409, 'COMPILER_BUSY');
                         discard(oldest);
                     }
                     const job = {id: randomUUID(), state: 'running', active: true, log: '', mainPath: payload.mainPath,
-                        controller: new AbortController(), startedAt: now(), finishedAt: null};
+                        controller: new AbortController(), finishedAt: null};
                     jobs.set(job.id, job);
                     let delivered = false;
                     res.once('finish', () => { delivered = true; });
@@ -168,12 +181,16 @@ export function createWorkspaceServer({
                     job.completion = Promise.resolve().then(async () => {
                         const engines = await getEngines();
                         if (job.controller.signal.aborted) return;
-                        const result = await compiler(payload.project, {kind: payload.kind, mainPath: payload.mainPath, signal: job.controller.signal, engines});
+                        const result = await compiler(payload.project, {kind: payload.kind, mainPath: payload.mainPath,
+                            signal: job.controller.signal, engines, interactive, checkpoint, allowChapters:payload.allowChapters!==false});
                         if (job.controller.signal.aborted) return;
                         if (!Buffer.isBuffer(result.pdf) || result.pdf.length > MAX_PDF_BYTES || result.pdf.subarray(0, 5).toString() !== '%PDF-') {
                             throw error('引擎没有生成有效 PDF，或结果超过 80 MB。', 500, 'INVALID_PDF');
                         }
                         Object.assign(job, {state: 'succeeded', pdf: result.pdf, log: String(result.log || '').slice(-200_000), engine: result.engine});
+                        if (result.layout) job.layout = Buffer.from(JSON.stringify(result.layout));
+                        job.previewOnly=result.layout?.build?.verified===false;
+                        if (interactive && !job.previewOnly) job.checkpoint=result.checkpoint;
                     }).catch(problem => {
                         if (job.controller.signal.aborted) return;
                         Object.assign(job, {state: 'failed', error: problem.message || '编译失败', code: problem.code || 'COMPILE_FAILED',
@@ -181,7 +198,7 @@ export function createWorkspaceServer({
                     }).finally(() => { job.active = false; job.lastAccessAt = job.finishedAt = now(); });
                     return;
                 }
-                const match = /^\/api\/jobs\/([0-9a-f-]+)(\/pdf|\/preview(?:\/([0-9]+))?)?$/.exec(path);
+                const match = /^\/api\/jobs\/([0-9a-f-]+)(\/pdf|\/draft|\/layout|\/preview(?:\/([0-9]+))?)?$/.exec(path);
                 const job = match && jobs.get(match[1]);
                 if (!job) throw error('编译结果不存在或已过期，请重新编译。', 404, 'JOB_NOT_FOUND');
                 if (req.method === 'DELETE' && !match[2]) {
@@ -196,14 +213,22 @@ export function createWorkspaceServer({
                     return;
                 }
                 if (req.method !== 'GET') throw error('不支持的操作。', 405);
-                if (match[2] === '/pdf') {
+                if (match[2] === '/layout') {
+                    if (job.state !== 'succeeded') throw error('排版尚未完成。',409,'PDF_NOT_READY');
+                    if (!job.layout) throw error('该结果未提供源码映射。',404,'LAYOUT_MISSING');
+                    job.lastAccessAt = now();
+                    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Length':job.layout.length});
+                    res.end(job.layout);
+                } else if (match[2] === '/pdf' || match[2] === '/draft') {
                     if (job.state !== 'succeeded') throw error('PDF 尚未生成。', 409, 'PDF_NOT_READY');
+                    if (job.previewOnly && match[2] !== '/draft') throw error('增量预览需要完整编译后才能导出。',409,'DRAFT_ONLY');
                     job.lastAccessAt = now();
                     res.writeHead(200, {'Content-Type': 'application/pdf', 'Content-Length': job.pdf.length,
                         'Content-Disposition': 'inline; filename="preview.pdf"'});
                     res.end(job.pdf);
                 } else if (match[2]?.startsWith('/preview')) {
                     if (job.state !== 'succeeded') throw error('PDF 尚未生成。', 409, 'PDF_NOT_READY');
+                    if (job.previewOnly) throw error('增量预览需要完整编译后才能导出。',409,'DRAFT_ONLY');
                     const info = job.previewInfo || await previewOperation(job, res, options => previewInfo(job.pdf, options));
                     if (info.available) job.previewInfo = info;
                     if (!match[3]) { job.lastAccessAt = now(); json(200, info); return; }
@@ -224,7 +249,9 @@ export function createWorkspaceServer({
                     job.lastAccessAt = now();
                     json(200, {id: job.id, state: job.state, log: job.log, error: job.error, code: job.code,
                         engine: job.engine, mainPath: job.mainPath,
-                        ...(job.state === 'succeeded' ? {pdfUrl: '/api/jobs/' + job.id + '/pdf'} : {})});
+                        ...(job.state === 'succeeded' ? job.previewOnly ? {draftUrl:'/api/jobs/'+job.id+'/draft'} :
+                            {pdfUrl: '/api/jobs/' + job.id + '/pdf'} : {}),
+                        ...(job.layout ? {hasLayout:true} : {})});
                 }
                 return;
             }
@@ -232,7 +259,9 @@ export function createWorkspaceServer({
             const asset = ASSETS.get(path);
             if (!asset) throw error('文件不存在。', 404);
             const bytes = await readFile(join(root, asset[0]));
-            res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            res.setHeader('Content-Security-Policy', path === '/vendor/pdfjs/build/pdf.worker.min.mjs'
+                ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; base-uri 'none'"
+                : "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
             res.writeHead(200, {'Content-Type': asset[1], 'Content-Length': bytes.length});
             res.end(req.method === 'HEAD' ? undefined : bytes);
         } catch (problem) {

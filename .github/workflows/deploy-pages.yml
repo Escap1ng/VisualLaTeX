@@ -28,12 +28,7 @@ jobs:
           node-version: '22'
 
       - name: 验证待部署的同一提交
-        run: |
-          for file in src/js/main.js src/js/workspace.js src/js/project-model.js src/js/project-archive.js src/js/preview.js src/js/visual-math.js src/js/visual-references.js src/js/visual-references-ui.js vendor/mathlive/mathlive.min.js server/compiler.mjs server/pdf-preview.mjs server/server.mjs; do
-            node --check "$file"
-          done
-          node tests/smoke.mjs
-          node --test
+        run: node scripts/verify.mjs
 
       - name: 配置 Pages
         uses: actions/configure-pages@v5

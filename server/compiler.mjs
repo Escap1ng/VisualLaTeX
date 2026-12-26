@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import '../src/js/project-model.js';
+import {collectLayout, sidecars} from './sync-map.mjs';
+import {saveCheckpoint, resumePlan, restoreAux, reuseBibliography, converged} from './incremental.mjs';
 
 const ProjectModel = globalThis.ProjectModel;
 const MAX_LOG_BYTES = 512 * 1024;
@@ -52,10 +54,12 @@ async function findExecutable(names, configured, env, beside, portableDirectory)
 
 export async function discoverEngines({env = process.env, toolsDirectory = TOOL_ROOT} = {}) {
     const extension = process.platform === 'win32' ? '.exe' : '';
+    const portableXe = process.platform === 'win32' && !env.VISUALLATEX_TECTONIC && !env.VISUALLATEX_XELATEX
+        ? await executable(path.join(toolsDirectory, 'TinyTeX', 'bin', 'windows', 'xelatex.exe')) : null;
     // An explicit XeLaTeX choice takes priority over automatically found Tectonic.
-    const tectonic = env.VISUALLATEX_XELATEX && !env.VISUALLATEX_TECTONIC ? null
+    const tectonic = portableXe || (env.VISUALLATEX_XELATEX && !env.VISUALLATEX_TECTONIC) ? null
         : await findExecutable(['tectonic' + extension], env.VISUALLATEX_TECTONIC, env, null, path.join(toolsDirectory, 'tectonic'));
-    const xelatex = tectonic ? null : await findExecutable(['xelatex' + extension], env.VISUALLATEX_XELATEX, env);
+    const xelatex = portableXe || (tectonic ? null : await findExecutable(['xelatex' + extension], env.VISUALLATEX_XELATEX, env));
     const gs = await findExecutable(process.platform === 'win32' ? ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'] : ['gs'], env.VISUALLATEX_GHOSTSCRIPT, env, null, path.join(toolsDirectory, 'ghostscript', 'bin'));
     const bibtex = xelatex ? await findExecutable(['bibtex' + extension], env.VISUALLATEX_BIBTEX, env, path.dirname(xelatex)) : null;
     const biber = xelatex ? await findExecutable(['biber' + extension], env.VISUALLATEX_BIBER, env, path.dirname(xelatex)) : null;
@@ -185,12 +189,15 @@ export async function compileProject(project, options = {}) {
     const engines = options.engines || await discoverEngines();
     const engine = engines[kind];
     if (!engine?.available || !engine.executable) throw new CompilationError(kind === 'latex' ? '未找到 LaTeX 引擎，请安装 Tectonic 或 XeLaTeX 并重启服务' : '未找到 Ghostscript，请安装后重启服务', 'ENGINE_MISSING');
+    const interactive=options.interactive===true && kind==='latex' && engine.engine==='xelatex';
+    const resume=interactive && resumePlan({...validated,engine,prior:options.checkpoint,allowChapters:options.allowChapters!==false});
     const temporaryParent = path.resolve(options.temporaryParent || os.tmpdir());
     const jobDirectory = await mkdtemp(path.join(temporaryParent, 'visuallatex-compile-'));
     const sourceDirectory = path.join(jobDirectory, 'project');
     const outputDirectory = path.join(jobDirectory, 'output');
     const mainFile = path.resolve(sourceDirectory, validated.mainPath);
     const cwd = path.dirname(mainFile);
+    const auxPaths = [];
     const abort = new AbortController();
     const forwardAbort = () => abort.abort(new CompilationError('已取消编译', 'CANCELLED'));
     signal?.addEventListener('abort', forwardAbort, {once: true});
@@ -198,15 +205,25 @@ export async function compileProject(project, options = {}) {
     const timeout = setTimeout(() => abort.abort(new CompilationError('编译超时，请检查无限循环或过大的项目', 'COMPILE_TIMEOUT')), Math.max(1, Math.min(timeoutMs, 600000)));
     const env = {...process.env, TECTONIC_UNTRUSTED_MODE: '1', shell_escape: '0', openout_any: 'p', openin_any: 'p',
         TEXMFOUTPUT: outputDirectory, TEXMF_OUTPUT_DIRECTORY: outputDirectory, TMPDIR: jobDirectory, TEMP: jobDirectory, TMP: jobDirectory};
+    // XeTeX runs xdvipdfmx from its distribution. Scope PATH to this child.
+    if (engine.engine === 'xelatex') {
+        const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
+        env[key] = path.dirname(engine.executable) + path.delimiter + (env[key] || '');
+    }
     if (!env.TECTONIC_CACHE_DIR && await stat(path.join(TOOL_ROOT, 'cache')).then(info => info.isDirectory(), () => false)) {
         env.TECTONIC_CACHE_DIR = path.join(TOOL_ROOT, 'cache');
     }
     // Avoid inherited options that could silently change Ghostscript safety or output.
     delete env.GS_OPTIONS;
     let log = '';
+    let lastPass = '';
+    let passes = 0;
+    let restored=0, reusedBib=false;
+    const started = Date.now();
     const run = async (command, args, workingDirectory = cwd, extraEnv = {}) => {
         if (abort.signal.aborted) throw abort.signal.reason;
         const result = await runner(command, args, {cwd: workingDirectory, env: {...env, ...extraEnv}, signal: abort.signal, outputDirectory, sourceDirectory});
+        if (command === engine.executable) { lastPass = result.log || ''; passes++; }
         log = boundedLog(log + '\n[' + path.basename(command) + ']\n' + (result.log || ''));
         if (abort.signal.aborted) throw abort.signal.reason;
         if (result.code !== 0) throw new CompilationError('编译失败，请查看日志中的文件名、行号和错误信息', 'COMPILE_FAILED');
@@ -219,7 +236,16 @@ export async function compileProject(project, options = {}) {
             const target = path.resolve(sourceDirectory, file.path);
             if (!target.startsWith(sourceDirectory + path.sep)) throw new CompilationError('文件路径越出项目', 'INVALID_PATH');
             await mkdir(path.dirname(target), {recursive: true});
-            await writeFile(target, fileBytes(file), {flag: 'wx'});
+            const staged=resume?.chapters && target===mainFile ? {...file,text:resume.chapters.staged}:file;
+            await writeFile(target, fileBytes(staged), {flag: 'wx'});
+            // \include{chapters/name} writes a separate .aux below outdir.
+            if (kind === 'latex' && file.kind === 'text' && /\.tex$/i.test(file.path) && target !== mainFile) {
+                const rel = path.relative(cwd,target).split(path.sep).join('/');
+                if (rel && !rel.startsWith('../') && !path.isAbsolute(rel)) {
+                    auxPaths.push(rel.replace(/\.tex$/i,'.aux'));
+                    await mkdir(path.join(outputDirectory,path.dirname(rel)),{recursive:true});
+                }
+            }
         }
         let output;
         if (kind === 'postscript') {
@@ -248,7 +274,7 @@ export async function compileProject(project, options = {}) {
         } else if (engine.engine === 'tectonic') {
             output = path.join(outputDirectory, path.parse(mainFile).name + '.pdf');
             let tectonicError;
-            try { await run(engine.executable, ['-X', 'compile', '--untrusted', '--keep-logs', '--keep-intermediates', '--outdir', outputDirectory, mainFile]); }
+            try { await run(engine.executable, ['-X', 'compile', '--untrusted', '--synctex', '--keep-logs', '--keep-intermediates', '--outdir', outputDirectory, mainFile]); }
             catch (error) { tectonicError = error; }
             const bcf = await access(path.join(outputDirectory, path.parse(mainFile).name + '.bcf')).then(() => true, () => false);
             if (bcf || /note: Running external tool biber\b/.test(log)) {
@@ -257,32 +283,56 @@ export async function compileProject(project, options = {}) {
             if (tectonicError) throw tectonicError;
         } else if (engine.engine === 'xelatex') {
             output = path.join(outputDirectory, 'visual-workspace.pdf');
+            restored=await restoreAux(resume,outputDirectory,auxPaths);
             // Older TeX Live rejects absolute inputs with openin_any=p. The ./ prefix also keeps leading dashes literal.
             const input = './' + path.basename(mainFile);
-            const args = ['-no-shell-escape', '-no-parse-first-line', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
+            const args = ['-no-shell-escape', '-no-parse-first-line', '-synctex=1', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                 '-jobname=visual-workspace', '-output-directory=' + outputDirectory, input];
             await run(engine.executable, args);
-            const aux = await readFile(path.join(outputDirectory, 'visual-workspace.aux'), 'utf8').catch(() => '');
+            const aux = await readBounded(path.join(outputDirectory, 'visual-workspace.aux'), 4*1024*1024).then(b=>b.toString('utf8'),()=>'');
+            const snapshot=()=>sidecars(outputDirectory,'visual-workspace',auxPaths);
+            const first=resume?await snapshot():null;
             const bcf = await access(path.join(outputDirectory, 'visual-workspace.bcf')).then(() => true, () => false);
-            const searchPath = cwd + path.sep + path.delimiter + sourceDirectory + path.sep + path.delimiter;
+            // kpathsea brace-expands absolute TEMP paths. Resolve the staged
+            // project relative to the bibliography tool's working directory.
+            const inputsFrom = directory => [cwd,sourceDirectory].map(folder =>
+                (path.relative(directory,folder) || '.').replace(/\\/g,'/') + '/' + path.delimiter).join('');
             if (bcf) {
                 if (!engine.biber) throw new CompilationError('项目使用 BibLaTeX/Biber，但未找到 biber 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
                 await run(engine.biber, ['--input-directory', outputDirectory, '--output-directory', outputDirectory, 'visual-workspace'], cwd,
-                    {BIBINPUTS: searchPath});
+                    {BIBINPUTS: inputsFrom(cwd)});
+            } else if (/\\bibdata\{/.test(aux) && resume && reuseBibliography(resume.aux,first)) {
+                reusedBib=true;
             } else if (/\\bibdata\{/.test(aux)) {
                 if (!engine.bibtex) throw new CompilationError('项目使用 BibTeX，但未找到 bibtex 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
+                const searchPath = inputsFrom(outputDirectory);
                 await run(engine.bibtex, ['visual-workspace'], outputDirectory, {BIBINPUTS: searchPath, BSTINPUTS: searchPath});
             }
-            await run(engine.executable, args);
-            await run(engine.executable, args);
+            const bibChanged=bcf || (/\\bibdata\{/.test(aux) && !reusedBib);
+            if (!resume || bibChanged || !converged(resume.aux,first,lastPass)) {
+                await run(engine.executable, args);
+                if (!resume || bibChanged || !converged(first,await snapshot(),lastPass)) await run(engine.executable, args);
+            }
         } else throw new CompilationError('不支持此编译引擎', 'ENGINE_UNSUPPORTED');
         const pdf = await readBounded(output, MAX_PDF_BYTES).catch(error => {
             if (error.code === 'ENOENT') throw new CompilationError('引擎未生成 PDF，请检查日志', 'PDF_MISSING');
             throw error;
         });
         if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new CompilationError('引擎返回的文件不是有效 PDF', 'INVALID_OUTPUT');
-        log = boundedLog(log + await savedLog(outputDirectory));
-        return {pdf, log, engine: engine.label || engine.engine, mainPath: validated.mainPath};
+        const finalLogs = await savedLog(outputDirectory);
+        log = boundedLog(log + finalLogs);
+        let layout,checkpoint;
+        if (kind === 'latex') {
+            const basename = engine.engine === 'xelatex' ? 'visual-workspace' : path.parse(mainFile).name;
+            const aux = await sidecars(outputDirectory,basename,auxPaths);
+            layout = await collectLayout({directory:outputDirectory, basename, cwd, sourceDirectory, files:validated.files,
+                aux, log:lastPass + '\n' + finalLogs});
+            layout.build = {mode:resume?.chapters?'chapters':resume?'incremental':'full',passes,
+                elapsedMs:Date.now()-started,verified:!resume,restored,reusedBib,
+                prefix:resume?.chapters?.prefix||0,skipped:resume?.chapters?.skipped||0};
+            if (interactive && !resume) checkpoint=saveCheckpoint({...validated,engine,aux,layout});
+        }
+        return {pdf, log, layout, checkpoint, engine: engine.label || engine.engine, mainPath: validated.mainPath};
     } catch (error) {
         log = boundedLog(log + (error.log || '') + await savedLog(outputDirectory));
         const reason = abort.signal.aborted ? abort.signal.reason : error;

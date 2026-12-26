@@ -683,7 +683,7 @@ function parseSimpleTexList(text, env) {
     return texSourceElement(tag, text.slice(env.start, env.end), items.map(item => '<li>' + parseTexInline(item) + '</li>').join(''));
 }
 
-function parseSimpleTexFigure(text, env) {
+function parseSimpleTexFigure(text, env, positions = null) {
     const body = text.slice(env.innerStart, env.innerEnd);
     let i = 0;
     let placement = '';
@@ -697,6 +697,7 @@ function parseSimpleTexFigure(text, env) {
         const option = readTexGroup(body, i, '[', ']');
         if (!option || !/^[!htbpH]*$/.test(option.content)) return null;
         placement = option.content;
+        if (positions) positions.placement = [option.start + 1, option.end - 1];
         i = option.end;
     }
     while (i < body.length) {
@@ -716,18 +717,55 @@ function parseSimpleTexFigure(text, env) {
             const path = pathArg.content;
             if (!path || /[\\{}]|^[a-z][a-z\d+.-]*:|^\/\//i.test(path)) return null;
             image = {path, width: width ? width[1] : ''};
+            if (positions) {
+                positions.src = [pathArg.start + 1, pathArg.end - 1];
+                if (width) {
+                    const offset = args[0].start + 1 + args[0].content.indexOf(width[1]);
+                    positions.width = [offset, offset + width[1].length];
+                }
+            }
         } else if ((command.name === 'caption' || command.name === 'label') && command.args.length === 1 && command.args[0].open === '{') {
             if (command.name === 'caption') caption = command.args[0].content;
             else label = command.args[0].content;
+            if (positions) positions[command.name] = [command.args[0].start + 1, command.args[0].end - 1];
         } else return null;
         i = command.end;
     }
     if (!image) return null;
+    if (positions) {
+        positions.centering = seen.has('centering');
+        return true;
+    }
     return texSourceElement('img', text.slice(env.start, env.end), '',
         ' src="' + escapeAttr(image.path) + '" alt="' + escapeAttr(caption) + '" data-caption="' + texSourceAttribute(caption) +
         '" data-label="' + texSourceAttribute(label) + '" data-caption-tex="true" data-label-tex="true" data-width="' + escapeAttr(image.width) +
         '" data-placement="' + escapeAttr(placement) + '" data-centering="' + seen.has('centering') +
         '" data-has-caption="' + seen.has('caption') + '"');
+}
+
+// Reuse the importer's balanced argument spans. A resized image must not move
+// its caption, reindent its neighbours, or even normalize spaces around '='.
+function patchImportedFigure(node, source) {
+    if (!source || !source.startsWith('\\begin')) return null;
+    const env = readTexEnvironment(source, 0);
+    const spans = {};
+    if (!env?.complete || env.name !== 'figure' || env.end !== source.length ||
+        !parseSimpleTexFigure(source, env, spans)) return null;
+    if (spans.centering !== (node.getAttribute('data-centering') !== 'false') ||
+        Boolean(spans.caption) !== (node.getAttribute('data-has-caption') === 'true')) return null;
+    const edits = [];
+    for (const key of ['src','width','placement','caption','label']) {
+        const value = node.getAttribute(key === 'src' ? key : 'data-' + key) || '';
+        if (!spans[key]) { if (value) return null; continue; }
+        const [a,b] = spans[key].map(offset => offset + env.innerStart);
+        if (value === source.slice(a,b)) continue;
+        if (key === 'width' && !/^(?:\d*\.)?\d+$/.test(value)) return null;
+        if (key === 'label' && (!value || node.getAttribute('data-label-tex') !== 'true')) return null;
+        if (key === 'caption' && node.getAttribute('data-caption-tex') !== 'true') return null;
+        edits.push({a,b,value});
+    }
+    for (const {a,b,value} of edits.sort((a,b) => b.a-a.a)) source = source.slice(0,a) + value + source.slice(b);
+    return source;
 }
 
 // Build visual nodes from source tokens only. Unknown structures keep their complete source.
@@ -811,12 +849,9 @@ function domToLatex() {
 
     if (texPreamble !== null) {
         let preamble = texPreamble;
-        const changedImages = Array.from(editorArea.querySelectorAll('img')).some(function(node) {
-            return node.getAttribute('data-tex-source') === null ||
-                node.getAttribute('data-tex-snapshot') !== getTexNodeSnapshot(node);
-        });
-        // 仅为新插入/修改的图片补依赖，未修改的导入文档不改动导言区。
-        if (changedImages && !hasTexPackage(preamble, 'graphicx')) {
+        const inserted = Array.from(editorArea.querySelectorAll('img')).some(node => node.getAttribute('data-tex-source') === null);
+        // 导入图片的依赖可能由文档类或自定义宏包提供。仅在新增图片时补依赖。
+        if (inserted && !hasTexPackage(preamble, 'graphicx')) {
             const newline = preamble.includes('\r\n') ? '\r\n' : '\n';
             preamble += (preamble.endsWith('\n') ? '' : newline) + '\\usepackage{graphicx}' + newline;
         }
@@ -1011,6 +1046,8 @@ function convertNodeToLatex(node) {
             break;
         }
         case 'img': {
+            const patched = patchImportedFigure(node, source);
+            if (patched !== null) return patched;
             const imgPath = node.getAttribute('src') || '';
             const caption = node.getAttribute('data-caption');
             const rawLabel = node.getAttribute('data-label');
@@ -1278,21 +1315,30 @@ const SYMBOL_PALETTE = [
 
 let editingFormulaNode = null;
 
+// A PDF edit has a source transaction instead of a contenteditable node.
+let pdfFormulaEdit = null;
+function openPdfFormula({source,environment,display,apply,restore,insert=false}) {
+    const token = document.createElement('span');
+    token.setAttribute('data-formula',source);
+    if (environment) token.setAttribute('data-environment',environment);
+    pdfFormulaEdit = {apply,restore,insert};
+    openFormulaModal(display?'block':'inline',token);
+}
 // 打开公式弹窗；传入已有节点时编辑该公式。
 function openFormulaModal(mode, formulaNode = null) {
     const modal = document.getElementById('formulaModal');
 
     // 保存编辑器选区（弹窗聚焦会劫持 DOM 选区）
-    saveEditorSelection();
-    editingFormulaNode = formulaNode && editorArea.contains(formulaNode) ? formulaNode : null;
+    if (!pdfFormulaEdit) saveEditorSelection();
+    editingFormulaNode = formulaNode && (pdfFormulaEdit || editorArea.contains(formulaNode)) ? formulaNode : null;
     document.getElementById('formulaInput').value = editingFormulaNode
         ? editingFormulaNode.getAttribute('data-formula') || '' : '';
-    document.getElementById('btnInsertFormula').textContent = editingFormulaNode ? '更新公式' : '插入公式';
+    document.getElementById('btnInsertFormula').textContent = editingFormulaNode && !pdfFormulaEdit?.insert ? '更新公式' : '插入公式';
 
     const radio = document.querySelector('input[name="formulaMode"][value="' + (mode || 'inline') + '"]');
     if (radio) radio.checked = true;
     document.querySelectorAll('input[name="formulaMode"]').forEach(function(option) {
-        option.disabled = Boolean(editingFormulaNode && editingFormulaNode.getAttribute('data-delimiter') === 'environment');
+        option.disabled = pdfFormulaEdit ? !pdfFormulaEdit.insert : Boolean(editingFormulaNode && editingFormulaNode.getAttribute('data-delimiter') === 'environment');
     });
 
     modal.classList.add('show');
@@ -1306,7 +1352,11 @@ function closeFormulaModal() {
     document.getElementById('formulaModal').classList.remove('show');
     editingFormulaNode = null;
     document.getElementById('btnInsertFormula').textContent = '插入公式';
-    if (editorArea) editorArea.focus();
+    if (pdfFormulaEdit) {
+        const {restore}=pdfFormulaEdit;
+        pdfFormulaEdit=null;
+        restore?.();
+    } else if (editorArea) editorArea.focus();
 }
 
 // 渲染符号面板
@@ -1347,9 +1397,15 @@ function insertFormulaFromInput() {
     }
     if (!latex.trim()) {
         updateStatus('请输入公式内容');
+        if (pdfFormulaEdit) document.getElementById('formulaError').textContent='请输入公式内容';
         return;
     }
     const mode = document.querySelector('input[name="formulaMode"]:checked').value;
+    if (pdfFormulaEdit) {
+        try { pdfFormulaEdit.apply(latex,mode); closeFormulaModal(); }
+        catch (problem) { document.getElementById('formulaError').textContent=problem.message; }
+        return;
+    }
     if (editingFormulaNode && editorArea.contains(editingFormulaNode)) {
         const old = editingFormulaNode;
         const oldMode = old.classList.contains('formula-block') ? 'block' : 'inline';

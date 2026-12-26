@@ -1,0 +1,9 @@
+\documentclass[11pt]{article}
+\usepackage{graphicx}
+\begin{document}
+\section{A small experiment in caching}
+Consider a service that receives a sequence of requests for the same set of documents. How large should its cache be? We use a synthetic example to illustrate a simple trade-off between the number of entries kept in memory and the time needed to serve a request.
+
+We replay the same sequence for all four configurations. Each run starts with an empty cache. On every miss we load the requested item and, if necessary, evict the item that was least recently used. Figure~\ref{fig:time} compares the mean response times.
+\input{results}
+\end{document}

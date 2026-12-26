@@ -1,4 +1,4 @@
-/* Canonical project files and per-file editing history. No DOM or network access. */
+/* Canonical files, revision-checked edits and linked per-file undo stacks. */
 (function (global) {
     'use strict';
 
@@ -60,7 +60,9 @@
         const path = validatePath(input.path);
         if (input.kind === 'binary') {
             const base64 = input.base64;
-            if (typeof base64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64)) {
+            // A repeated four-character group can exhaust V8's regexp stack
+            // on a valid figure. Check its length and alphabet independently.
+            if (typeof base64 !== 'string' || base64.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
                 throw new Error('二进制文件的 Base64 内容无效：' + path);
             }
             const size = base64.length / 4 * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
@@ -73,22 +75,35 @@
         return {file: {path, kind: 'text', text: input.text, encoding}, size};
     }
 
-    function readGroup(text, start, open = '{', close = '}') {
+    const citations = new Set(['cite', 'citep', 'citet', 'citealp', 'citealt', 'citeauthor', 'citeyear', 'citeyearpar',
+        'autocite', 'parencite', 'textcite', 'nocite', 'footcite', 'footcitetext', 'smartcite', 'supercite', 'fullcite']);
+    const references = new Set(['ref', 'eqref', 'autoref', 'pageref', 'nameref', 'cref', 'vref', 'vpageref']);
+    const headings = new Set(['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']);
+    const verbatim = new Set(['verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment']);
+    const referenceCache = new WeakMap();
+    const fileReferences = new WeakMap();
+
+    function skipTrivia(text, start) {
+        let i = start;
+        while (i < text.length) {
+            if (/\s/.test(text[i])) { i++; continue; }
+            if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
+            break;
+        }
+        return i;
+    }
+
+    function group(text, start, open = '{', close = '}') {
         if (text[start] !== open) return null;
         let depth = 1;
         let braces = 0;
         for (let i = start + 1; i < text.length; i++) {
             if (text[i] === '\\') { i++; continue; }
-            if (text[i] === '%') {
-                const end = text.indexOf('\n', i);
-                if (end < 0) return null;
-                i = end;
-                continue;
-            }
-            if (open !== '{') {
-                if (text[i] === '{') braces++;
-                else if (text[i] === '}') braces--;
-                if (braces > 0) continue;
+            if (text[i] === '%') { const end = text.indexOf('\n', i); if (end < 0) return null; i = end; continue; }
+            if (open === '[') {
+                if (text[i] === '{') { braces++; continue; }
+                if (text[i] === '}') { if (--braces < 0) return null; continue; }
+                if (braces) continue;
             }
             if (text[i] === open) depth++;
             else if (text[i] === close && --depth === 0) return {start, end: i + 1, content: text.slice(start + 1, i)};
@@ -96,68 +111,210 @@
         return null;
     }
 
+    function commandAt(text, start) {
+        if (text[start] !== '\\') return null;
+        const match = /^\\([A-Za-z@]+\*?|[^\r\n])/.exec(text.slice(start));
+        return match ? {command: match[1], name: match[1].replace(/\*$/, '').toLowerCase(), end: start + match[0].length} : null;
+    }
+
+    function kindOf(name) {
+        if (citations.has(name)) return 'citation';
+        if (references.has(name)) return 'reference';
+        if (name === 'label') return 'label';
+        if (name === 'input' || name === 'include') return 'include';
+        if (['bibliography', 'addbibresource', 'printbibliography'].includes(name)) return 'bibliography';
+        if (name === 'bibliographystyle') return 'style';
+        return null;
+    }
+
+    function afterOptions(text, start, options) {
+        let i = skipTrivia(text, start);
+        while (text[i] === '[') {
+            const option = group(text, i, '[', ']');
+            if (!option) return -1;
+            options?.push(option);
+            i = skipTrivia(text, option.end);
+        }
+        return i;
+    }
+
+    function parseReference(source) {
+        if (typeof source !== 'string') return null;
+        const token = commandAt(source, skipTrivia(source, 0));
+        if (!token) return null;
+        const kind = kindOf(token.name);
+        if (!kind) return null;
+        const options = [];
+        const i = afterOptions(source, token.end, options);
+        if (i < 0) return null;
+        const argument = token.name === 'printbibliography' ? null : group(source, i);
+        if (!argument && token.name !== 'printbibliography') return null;
+        if (skipTrivia(source, argument ? argument.end : i) !== source.length) return null;
+        const key = argument ? argument.content.trim() : '';
+        const multi = kind === 'citation' || token.name === 'bibliography' || ['cref', 'vref'].includes(token.name);
+        return {...token, kind, options, argument, key, keys: multi ? key.split(',').map(value => value.trim()).filter(Boolean) : key ? [key] : [], multi};
+    }
+
+    // This is a readable metadata approximation, not expansion of arbitrary TeX macros.
+    function plainText(text) {
+        return String(text || '').replace(/\\(?:[A-Za-z@]+\*?|.)|%[^\r\n]*/g, token => token[0] === '%' ? '' : token).replace(/\\([%&#_$])/g, '$1')
+            .replace(/\\(?:LaTeX|TeX)\b/g, match => match.slice(1)).replace(/\\[A-Za-z@]+\*?/g, '')
+            .replace(/\\["'`^~=.]\s*/g, '').replace(/[{}$]/g, '').replace(/\\ /g, ' ').replace(/~/g, ' ')
+            .replace(/\s+/g, ' ').trim();
+    }
+
     function scanLatex(text, path, result) {
-        const citations = new Set(['cite', 'citep', 'citet', 'citealp', 'citealt', 'citeauthor', 'citeyear', 'citeyearpar', 'nocite',
-            'autocite', 'parencite', 'textcite', 'footcite', 'footcitetext', 'smartcite', 'supercite', 'fullcite']);
-        const references = new Set(['ref', 'eqref', 'pageref', 'autoref', 'nameref', 'cref', 'vref', 'vpageref']);
+        let title = '';
+        const environments = [];
+        let mathDelimiter = '';
         for (let i = 0; i < text.length;) {
             if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
             if (text[i] !== '\\') { i++; continue; }
-            const match = /^\\([A-Za-z@]+\*?|[^\r\n])/.exec(text.slice(i));
-            if (!match) { i++; continue; }
-            const start = i;
-            const name = match[1].replace(/\*$/, '').toLowerCase();
-            i += match[0].length;
-            if (name === 'verb' || name === 'lstinline') {
-                if (name === 'lstinline' && text[i] === '[') { const opt = readGroup(text, i, '[', ']'); if (opt) i = opt.end; }
+            const offset = i;
+            const token = commandAt(text, i);
+            if (!token) { i++; continue; }
+            i = token.end;
+            if (token.command === '[' || token.command === '(') mathDelimiter = token.command;
+            else if ((token.command === ']' && mathDelimiter === '[') || (token.command === ')' && mathDelimiter === '(')) mathDelimiter = '';
+            if (token.name === 'verb' || token.name === 'lstinline') {
+                if (token.name === 'lstinline') {
+                    const option = group(text, skipTrivia(text, i), '[', ']');
+                    if (option) i = option.end;
+                }
                 const delimiter = text[i];
-                if (delimiter && !/\s/.test(delimiter)) { const end = text.indexOf(delimiter, i + 1); i = end < 0 ? text.length : end + 1; }
-                continue;
-            }
-            while (/\s/.test(text[i] || '') && i < text.length) i++;
-            if (name === 'begin') {
-                const env = readGroup(text, i);
-                if (env && /^(?:verbatim\*?|Verbatim|lstlisting|minted|comment)$/.test(env.content)) {
-                    const closing = '\\end{' + env.content + '}';
-                    const end = text.indexOf(closing, env.end);
-                    i = end < 0 ? text.length : end + closing.length;
+                if (delimiter && !/\s/.test(delimiter)) {
+                    const end = text.indexOf(delimiter, i + 1);
+                    const newline = text.indexOf('\n', i + 1);
+                    i = end >= 0 && (newline < 0 || end < newline) ? end + 1 : newline < 0 ? text.length : newline + 1;
                 }
                 continue;
             }
-            if (name !== 'label' && !citations.has(name) && !references.has(name)) continue;
-            while (text[i] === '[') {
-                const optional = readGroup(text, i, '[', ']');
-                if (!optional) break;
-                i = optional.end;
-                while (/\s/.test(text[i] || '') && i < text.length) i++;
+            const kind = kindOf(token.name);
+            const heading = headings.has(token.name);
+            if (!heading && token.name !== 'begin' && token.name !== 'end' &&
+                kind !== 'label' && kind !== 'citation' && kind !== 'reference') continue;
+            const cursor = afterOptions(text, i);
+            if (cursor < 0) continue;
+            const argument = group(text, cursor);
+            if (!argument) continue;
+            if (token.name === 'begin' && verbatim.has(argument.content)) {
+                const closing = '\\end{' + argument.content + '}';
+                const end = text.indexOf(closing, argument.end);
+                i = end < 0 ? text.length : end + closing.length;
+            } else if (token.name === 'begin') {
+                environments.push(argument.content);
+                i = argument.end;
+            } else if (token.name === 'end') {
+                if (environments[environments.length - 1] === argument.content) environments.pop();
+                i = argument.end;
+            } else if (heading) {
+                title = plainText(argument.content);
+                // Continue inside the heading so nested labels and citations remain navigable.
+            } else {
+                const keys = argument.content.split(',').map(key => key.trim()).filter(Boolean);
+                for (const key of keys) {
+                    if (kind === 'label') {
+                        const equation = !!mathDelimiter || environments.some(name => /^(?:equation|align|alignat|flalign|gather|multline|displaymath|math)\*?$/.test(name));
+                        result.labels.push({key, path, offset, title, equation});
+                    } else {
+                        const entries = kind === 'citation' ? result.citations : result.references;
+                        entries.push({key, path, offset});
+                    }
+                }
+                i = argument.end;
             }
-            const group = readGroup(text, i);
-            if (!group) continue; // Incomplete source remains editable; it simply has no index entry yet.
-            const target = name === 'label' ? result.labels : citations.has(name) ? result.citations : result.references;
-            for (const key of group.content.split(',').map(key => key.trim()).filter(Boolean)) {
-                target.push({key, path, offset: start});
-            }
-            i = group.end;
         }
     }
 
-    function scanBibtex(text, path, result) {
+    // Read delimiters and strip comments in the same pass. A quoted ')' or
+    // a comma inside braces must not expose another entry or start a field.
+    function bibEntry(text, start, close) {
+        const fields = [];
+        let depth = 0, quoted = false, value = '';
+        for (let i = start; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '\\') { i++; continue; }
+            if (ch === '%' && !quoted) {
+                const end = text.indexOf('\n', i);
+                if (end < 0) return null;
+                value += text.slice(start, i) + '\n';
+                start = end + 1;
+                i = end;
+            } else if (ch === '"' && !depth) quoted = !quoted;
+            else if (ch === '{') depth++;
+            else if (ch === '}' && depth) depth--;
+            else if (!depth && !quoted && (ch === ',' || ch === close)) {
+                fields.push(value + text.slice(start, i));
+                if (ch === close) return {fields, end: i + 1};
+                start = i + 1;
+                value = '';
+            }
+        }
+        return null;
+    }
+
+    function scanBibtex(text, path, output) {
         for (let i = 0; i < text.length;) {
             if (text[i] === '%') { const end = text.indexOf('\n', i); i = end < 0 ? text.length : end + 1; continue; }
             if (text[i] !== '@') { i++; continue; }
             const match = /^@([A-Za-z]+)\s*([{(])/.exec(text.slice(i));
             if (!match) { i++; continue; }
+            const offset = i;
+            const entry = bibEntry(text, i + match[0].length, match[2] === '{' ? '}' : ')');
+            if (!entry) { i += match[0].length; continue; }
+            i = entry.end;
             const type = match[1].toLowerCase();
-            const start = i;
-            const groupStart = i + match[0].length - 1;
-            const group = readGroup(text, groupStart, match[2], match[2] === '{' ? '}' : ')');
-            if (!group) { i += match[0].length; continue; }
-            if (!['comment', 'preamble', 'string'].includes(type)) {
-                const key = /^\s*([^,\s{}()]+)\s*,/.exec(group.content);
-                if (key) result.bibliography.push({key: key[1], path, offset: start, type});
+            if (['comment', 'preamble', 'string'].includes(type)) continue;
+            const {fields} = entry;
+            const key = fields.shift().trim();
+            if (!fields.length || !key || /[\s{}()]/.test(key)) continue;
+            const metadata = {};
+            for (const field of fields) {
+                const pair = /^\s*([A-Za-z]+)\s*=\s*([\s\S]*)$/.exec(field);
+                if (!pair) continue;
+                const name = pair[1].toLowerCase();
+                if (!['author', 'title', 'year', 'date'].includes(name)) continue;
+                const value = pair[2].trim().replace(/^"([\s\S]*)"$/, '$1');
+                metadata[name] = plainText(value);
             }
-            i = group.end;
+            output.push({key, path, offset, type, ...metadata});
         }
+    }
+
+    // Only ProjectModel replaces file records on edit and rename. A caller's
+    // plain snapshot can mutate in place, so never cache those records.
+    function scanReferenceFile(file, live) {
+        const cached = live && fileReferences.get(file);
+        if (cached) return cached;
+        const rows = {labels: [], citations: [], bibliography: [], references: []};
+        const type = language(file.path);
+        if (type === 'latex') scanLatex(file.text, file.path, rows);
+        if (type === 'bibtex') scanBibtex(file.text, file.path, rows.bibliography);
+        for (const list of Object.values(rows)) list.forEach(Object.freeze);
+        if (live) fileReferences.set(file, rows);
+        return rows;
+    }
+
+    // Navigation and visual chips share one read-only index per revision.
+    function referenceIndex(model) {
+        const live = model instanceof ProjectModel;
+        const previous = live && referenceCache.get(model);
+        if (previous && previous.revision === model.revision) return previous;
+        const result = {revision: model?.revision, files: [], labels: [], citations: [], bibliography: [], references: []};
+        const files = live ? model._files.values() : typeof model?.list === 'function' ? model.list()
+            : Array.isArray(model?.files) ? model.files : [];
+        for (const file of files) {
+            if (!file || typeof file.path !== 'string' || typeof file.text !== 'string' || file.kind === 'binary') continue;
+            result.files.push(Object.freeze({path: file.path}));
+            for (const [name, rows] of Object.entries(scanReferenceFile(file, live))) {
+                for (const row of rows) result[name].push(row);
+            }
+        }
+        for (const items of [result.files, result.labels, result.citations, result.bibliography, result.references]) {
+            Object.freeze(items);
+        }
+        if (live) referenceCache.set(model, result);
+        return Object.freeze(result);
     }
 
     class ProjectModel {
@@ -167,6 +324,8 @@
             this._files = new Map();
             this._sizes = new Map();
             this._histories = new Map();
+            this.revision = 0;
+            this._sequence = 0;
             this._activePath = null;
             this._mainPath = null;
             this.totalBytes = 0;
@@ -194,9 +353,13 @@
         }
         get mainPath() { return this._mainPath; }
         set mainPath(path) {
-            if (path === null) { this._mainPath = null; return; }
+            if (path === null) {
+                if (this._mainPath !== null) this.revision++;
+                this._mainPath = null; return;
+            }
             const normalized = validatePath(path);
             if (this._files.get(normalized)?.kind !== 'text') throw new Error('主文件必须是项目中的文本文件');
+            if (this._mainPath !== normalized) this.revision++;
             this._mainPath = normalized;
         }
         get(path = this.activePath) {
@@ -227,6 +390,7 @@
                 if (!this._mainPath && file.kind === 'text') this._mainPath = file.path;
             }
             this.totalBytes = size;
+            if (records.length) this.revision++;
             return records.map(({file}) => this.get(file.path));
         }
 
@@ -239,10 +403,19 @@
             this._files = new Map(Array.from(this._files, ([name, entry]) => name === oldPath ? [path, {...entry, path}] : [name, entry]));
             this._sizes.set(path, this._sizes.get(oldPath));
             this._sizes.delete(oldPath);
-            if (this._histories.has(oldPath)) { this._histories.set(path, this._histories.get(oldPath)); this._histories.delete(oldPath); }
+            if (this._histories.has(oldPath)) {
+                const history = this._histories.get(oldPath);
+                for (const tx of [...history.undo, ...history.redo]) {
+                    for (const change of tx.changes) if (change.path === oldPath) change.path = path;
+                    for (const anchor of [tx.beforeSelection, tx.afterSelection]) if (anchor?.path === oldPath) anchor.path = path;
+                }
+                this._histories.set(path, history);
+                this._histories.delete(oldPath);
+            }
             if (this._activePath === oldPath) this._activePath = path;
             if (this._mainPath === oldPath) this._mainPath = path;
             this._closeGroup(path);
+            this.revision++;
             return this.get(path);
         }
 
@@ -252,7 +425,8 @@
             this.totalBytes -= this._sizes.get(path);
             this._files.delete(path);
             this._sizes.delete(path);
-            this._histories.delete(path);
+            this._dropHistory(path);
+            this.revision++;
             if (this._activePath === path) this._activePath = this._files.keys().next().value || null;
             if (this._mainPath === path) this._mainPath = Array.from(this._files.values()).find(file => file.kind === 'text')?.path || null;
             return removed;
@@ -263,11 +437,34 @@
             return this._histories.get(path);
         }
         _closeGroup(path) { if (this._histories.has(path)) this._histories.get(path).groupedAt = 0; }
-        _prune(entries, encoding) {
-            let size = entries.reduce((sum, text) => sum + (encoding === 'latin1' ? text.length : encoder.encode(text).length), 0);
-            while (entries.length > HISTORY_LIMIT || (entries.length > 1 && size > HISTORY_BYTES)) {
-                const text = entries.shift();
-                size -= encoding === 'latin1' ? text.length : encoder.encode(text).length;
+        // Losing a checkpoint also invalidates everything *behind* it in every
+        // linked stack. Never restore only half of a rename or jump over it.
+        _discard(direction, entries) {
+            const pending = new Set(entries);
+            for (const tx of pending) {
+                for (const {path} of tx.changes) {
+                    const stack = this._histories.get(path)?.[direction];
+                    const index = stack?.indexOf(tx) ?? -1;
+                    if (index >= 0) for (const earlier of stack.splice(0, index + 1)) pending.add(earlier);
+                }
+            }
+        }
+        _dropHistory(path) {
+            const history = this._histories.get(path);
+            if (!history) return;
+            this._discard('undo', history.undo);
+            this._discard('redo', history.redo);
+            this._histories.delete(path);
+        }
+        _prune(path, direction) {
+            const stack = this._history(path)[direction];
+            let size = 0;
+            for (let i = stack.length - 1; i >= 0; i--) {
+                size += stack[i].bytes;
+                if (stack.length - i > HISTORY_LIMIT || (i < stack.length - 1 && size > HISTORY_BYTES)) {
+                    this._discard(direction, [stack[i]]);
+                    break;
+                }
             }
         }
         _replacementSize(file, text) {
@@ -286,13 +483,78 @@
             if (!file || file.kind !== 'text') throw new Error('请选择可编辑的文本文件');
             if (text === file.text) return this.get();
             const size = this._replacementSize(file, text);
-            const history = this._history(file.path);
+            this._commit([{path:file.path, before:file.text, after:text, beforeSize:this._sizes.get(file.path), afterSize:size}], {group});
+            return this.get();
+        }
+        // Offsets are JS UTF-16 boundaries in the original (not textarea-
+        // normalized) file. All preconditions are checked before any mutation.
+        applyEdits(edits, options = {}) {
+            if (options.revision !== this.revision) throw new Error('项目已变化，请重新定位后再编辑');
+            if (!Array.isArray(edits)) throw new Error('需要源码修改列表');
+            const groups = new Map();
+            for (const edit of edits) {
+                const {path, start, end, original, replacement} = edit;
+                const file = this._files.get(path);
+                if (file?.kind !== 'text') throw new Error('目标不是文本文件：' + path);
+                if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+                    end > file.text.length || typeof replacement !== 'string' || file.text.slice(start, end) !== original) {
+                    throw new Error('原文或区间不匹配：' + path);
+                }
+                for (const position of [start, end]) {
+                    if (/[\udc00-\udfff]/.test(file.text[position] || '') ||
+                        (file.text[position] === '\n' && file.text[position - 1] === '\r')) {
+                        throw new Error('不能拆开 Unicode 字符或 CRLF 换行');
+                    }
+                }
+                if (!groups.has(path)) groups.set(path, []);
+                groups.get(path).push(edit);
+            }
+            const changes = [];
+            let total = this.totalBytes;
+            for (const [path, patches] of groups) {
+                const {text:before, encoding} = this._files.get(path);
+                const parts = [];
+                let cursor = 0, previous = -1;
+                for (const {start,end,replacement} of patches.sort((a,b) => a.start-b.start)) {
+                    if (start < cursor || previous === start) throw new Error('修改区间重叠：' + path);
+                    parts.push(before.slice(cursor,start),replacement);
+                    previous = start;
+                    cursor = end;
+                }
+                const after = parts.join('') + before.slice(cursor);
+                if (after === before) continue;
+                const beforeSize = this._sizes.get(path), afterSize = checkText(after,encoding);
+                total += afterSize - beforeSize;
+                changes.push({path,before,after,beforeSize,afterSize});
+            }
+            if (total > MAX_TOTAL_BYTES) throw new Error('项目大小不能超过 50 MB');
+            return changes.length ? this._commit(changes, options) : null;
+        }
+        _commit(changes, {group = false, title = '编辑源码', beforeSelection, afterSelection}) {
             const now = Date.now();
-            if (!group || !history.groupedAt || now - history.groupedAt > 700 || history.redo.length) history.undo.push(file.text);
-            this._prune(history.undo, file.encoding);
-            history.redo = [];
-            history.groupedAt = group ? now : 0;
-            return this._replace(file, text, size);
+            const history = this._history(changes[0].path);
+            const prior = history.undo.at(-1);
+            const merge = group && changes.length === 1 && prior?.changes.length === 1 && prior.group === group &&
+                prior.order === this._sequence && history.groupedAt && now - history.groupedAt <= 700 && !history.redo.length;
+            if (merge) {
+                history.undo.pop();
+                changes[0].before = prior.changes[0].before;
+                changes[0].beforeSize = prior.changes[0].beforeSize;
+                beforeSelection = prior.beforeSelection;
+            }
+            const tx = {changes, title, group, order: ++this._sequence,
+                beforeSelection: beforeSelection && {...beforeSelection}, afterSelection: afterSelection && {...afterSelection},
+                bytes: changes.reduce((sum,c) => sum + Math.max(c.beforeSize,c.afterSize),0)};
+            for (const {path, after, afterSize} of changes) {
+                const stack = this._history(path);
+                this._discard('redo', stack.redo);
+                stack.undo.push(tx);
+                stack.groupedAt = group ? now : 0;
+                this._replace(this._files.get(path), after, afterSize);
+            }
+            for (const {path} of changes) this._prune(path,'undo');
+            this.revision++;
+            return tx;
         }
         setEncoding(path, encoding) {
             const file = this._files.get(path);
@@ -303,47 +565,72 @@
             const size = this._replacementSize(converted, file.text);
             // An encoding change starts a new edit history so an old state cannot
             // silently restore characters that the chosen encoding cannot represent.
-            this._histories.delete(path);
+            this._dropHistory(path);
+            this.revision++;
             return this._replace(converted, file.text, size);
         }
-        canUndo() { return Boolean(this._histories.get(this.activePath)?.undo.length); }
-        canRedo() { return Boolean(this._histories.get(this.activePath)?.redo.length); }
-        undo() { return this._restore('undo', 'redo'); }
-        redo() { return this._restore('redo', 'undo'); }
-        _restore(from, to) {
-            const file = this._files.get(this.activePath);
-            const history = this._histories.get(this.activePath);
-            if (!file || file.kind !== 'text' || !history?.[from].length) return null;
-            const text = history[from][history[from].length - 1];
-            const size = this._replacementSize(file, text);
-            history[from].pop();
-            history[to].push(file.text);
-            this._prune(history[to], file.encoding);
-            history.groupedAt = 0;
-            return this._replace(file, text, size);
+        historyEntry(direction, project = false) {
+            if (!['undo','redo'].includes(direction)) return null;
+            let tx = this._histories.get(this.activePath)?.[direction].at(-1);
+            if (project) {
+                for (const stack of this._histories.values()) {
+                    const candidate = stack[direction].at(-1);
+                    if (candidate && (!tx || candidate.order > tx.order)) tx = candidate;
+                }
+            }
+            return tx && tx.changes.every(({path}) => this._histories.get(path)?.[direction].at(-1) === tx) ? tx : null;
+        }
+        canUndo() { return Boolean(this.historyEntry('undo')); }
+        canRedo() { return Boolean(this.historyEntry('redo')); }
+        undo() { return this.restoreHistory('undo') && this.get(); }
+        redo() { return this.restoreHistory('redo') && this.get(); }
+        restoreHistory(from, project = false) {
+            const tx = this.historyEntry(from, project);
+            if (!tx) return null;
+            const to = from === 'undo' ? 'redo' : 'undo';
+            const field = from === 'undo' ? 'before' : 'after';
+            const bytes = field + 'Size';
+            const total = tx.changes.reduce((sum,c) => sum - this._sizes.get(c.path) + c[bytes], this.totalBytes);
+            if (total > MAX_TOTAL_BYTES) throw new Error('项目大小不能超过 50 MB');
+            for (const change of tx.changes) {
+                const history = this._history(change.path);
+                history[from].pop();
+                history[to].push(tx);
+                history.groupedAt = 0;
+                this._replace(this._files.get(change.path), change[field], change[bytes]);
+            }
+            for (const {path} of tx.changes) this._prune(path,to);
+            tx.order = ++this._sequence;
+            this.revision++;
+            return tx;
         }
 
-        serialize() {
-            return JSON.stringify({format: 'visual-workspace', version: 1, name: this.name,
-                activePath: this.activePath, mainPath: this.mainPath, files: Array.from(this._files.values())});
+        snapshot() {
+            // File records contain only strings. Copy the records without
+            // serializing all the source text and image bytes on every edit.
+            return {format: 'visual-workspace', version: 1, name: this.name,
+                activePath: this.activePath, mainPath: this.mainPath,
+                files: Array.from(this._files.values(), file => ({...file}))};
         }
+        serialize() { return JSON.stringify(this.snapshot()); }
         static deserialize(serialized) {
             const data = typeof serialized === 'string' ? JSON.parse(serialized) : serialized;
             if (!data || data.format !== 'visual-workspace' || data.version !== 1) throw new Error('无法识别此项目文件版本');
             return new ProjectModel(data);
         }
         references() {
-            const result = {labels: [], citations: [], bibliography: [], references: []};
-            for (const file of this._files.values()) {
-                if (file.kind !== 'text') continue;
-                const type = language(file.path);
-                if (type === 'latex') scanLatex(file.text, file.path, result);
-                if (type === 'bibtex') scanBibtex(file.text, file.path, result);
-            }
-            return result;
+            const entries = referenceIndex(this);
+            const location = ({key, path, offset}) => ({key, path, offset});
+            return {
+                labels: entries.labels.map(location),
+                citations: entries.citations.map(location),
+                bibliography: entries.bibliography.map(item => ({...location(item), type: item.type})),
+                references: entries.references.map(location)
+            };
         }
     }
 
+    ProjectModel.referenceSyntax = Object.freeze({group, parse: parseReference, index: referenceIndex});
     ProjectModel.MAX_FILES = MAX_FILES;
     ProjectModel.MAX_TOTAL_BYTES = MAX_TOTAL_BYTES;
     global.ProjectModel = ProjectModel;

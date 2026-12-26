@@ -360,6 +360,19 @@ test('real XeLaTeX reads a nested main file and its relative input', async t => 
     assert.equal(result.pdf.subarray(0, 5).toString(), '%PDF-');
 });
 
+test('BibTeX can resolve a project database when TEMP includes kpathsea metacharacters', async t => {
+    const engines = await discoverEngines();
+    if (engines.latex.engine !== 'xelatex' || !engines.latex.bibtex) return t.skip('Requires XeLaTeX with BibTeX');
+    const temporaryParent = path.join(await root(t),'build.{session}');
+    await mkdir(temporaryParent);
+    const result = await compileProject(project([
+        text('docs/main.tex','\\documentclass{article}\n\\begin{document}\n\\cite{item}\\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}'),
+        text('docs/refs.bib','@book{item,author={A. Author},title={Title},publisher={Press},year={2024}}\n')
+    ]), {kind:'latex',engines,temporaryParent});
+    assert.match(result.log,/Database file #1: (?:.*[\\/])?refs\.bib/i);
+    assert.deepEqual(await readdir(temporaryParent),[]);
+});
+
 test('XeLaTeX reports missing bibliography engines instead of claiming successful references', async t => {
     const temporaryParent = await root(t);
     await assert.rejects(compileProject(project([text('main.tex', 'source')]), {

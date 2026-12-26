@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="src/css/visual-math.css">
     <link rel="stylesheet" href="src/css/studio.css">
     <link rel="stylesheet" href="src/css/studio-dialogs.css">
+    <link rel="stylesheet" href="src/css/pdf-desk.css">
 </head>
 <body class="workspace-app">
     <div class="container">
@@ -99,6 +100,7 @@
                     <div class="mode-switch" role="group" aria-label="编辑模式">
                         <button id="modeVisual" class="active" type="button" aria-pressed="true" title="直接修改 LaTeX 文档的文字、标题与格式">可视化编辑</button>
                         <button id="modeSource" type="button" aria-pressed="false" title="查看或修改完整源码">源码编辑</button>
+                        <button id="modePdf" type="button" aria-controls="pdfDesk" title="在本机编译后的 PDF 上编辑">PDF 直编</button>
                     </div>
                 </div>
 
@@ -168,7 +170,7 @@
                     <span id="previewDocument">尚未生成 PDF</span>
                     <button id="btnClosePreview" type="button">返回编辑</button>
                 </div>
-                <p class="pdf-edit-note">这里只显示排版结果；修改内容请返回编辑区。</p>
+                <div class="pdf-edit-note"><button id="btnEditPreview" type="button">在 PDF 上编辑</button> <span>仅用于可信的 LaTeX 项目</span></div>
                 <p id="compileStatus" class="compile-status" role="status" aria-live="polite">正在检测本机编译服务…</p>
                 <p id="previewStale" class="preview-stale" hidden>当前显示上一次结果；请重新编译以反映最新源码。</p>
                 <div id="previewPageControls" class="preview-page-controls" hidden aria-label="PDF 分页">
@@ -196,6 +198,75 @@
             <span id="saveState">项目自动保存</span>
         </footer>
     </div>
+
+    <section id="pdfDesk" class="pd" hidden aria-label="PDF 直编">
+        <header class="pd-head">
+            <button type="button" id="pdBack" title="返回工作台" aria-label="返回工作台">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6M8 12h13"/></svg><span>工作台</span>
+            </button>
+            <div class="pd-identity"><strong id="pdTitle"></strong><span id="pdFile"></span></div>
+            <div class="pd-head-state"><i></i><span id="pdStatus" role="status" aria-live="polite"></span></div>
+            <label class="pd-auto"><input id="pdAuto" type="checkbox" checked> 自动排版</label>
+            <button type="button" id="pdBuild" title="用当前项目完整编译（Ctrl + Enter）">完整编译</button>
+            <button type="button" id="pdStop" hidden>取消</button>
+            <button type="button" class="primary" id="pdExport">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>导出 PDF
+            </button>
+        </header>
+        <nav class="pd-tools" aria-label="PDF 编辑工具">
+            <div class="pd-group">
+                <button id="pdUndo" type="button" title="撤销（Ctrl + Z）" aria-label="撤销"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 6 6v2"/></svg></button>
+                <button id="pdRedo" type="button" title="重做（Ctrl + Y）" aria-label="重做"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5m5-5H10a6 6 0 0 0-6 6v2"/></svg></button>
+            </div>
+            <div class="pd-group">
+                <button id="pdBold" type="button" title="加粗选区（Ctrl + B）" aria-label="加粗选区"><b>B</b></button>
+                <button id="pdItalic" type="button" title="倾斜选区（Ctrl + I）" aria-label="倾斜选区"><i>I</i></button>
+                <button id="pdUnderline" type="button" title="给选区加下划线" aria-label="下划线"><u>U</u></button>
+                <button id="pdFormula" type="button" title="在光标处插入公式" aria-label="插入公式"><span>∑</span></button>
+                <button id="pdRef" type="button" title="插入引用" aria-label="插入引用">[1]</button>
+            </div>
+            <div class="pd-group pd-paging">
+                <button id="pdPrev" type="button" title="上一页" aria-label="上一页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+                <input id="pdPage" type="number" min="1" aria-label="当前 PDF 页码" value="1">
+                <span id="pdTotal">/ —</span>
+                <button id="pdNext" type="button" title="下一页" aria-label="下一页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+            </div>
+            <div class="pd-group pd-zoom">
+                <button id="pdMinus" type="button" title="缩小" aria-label="缩小">−</button>
+                <button id="pdFit" type="button" title="适应可用宽度" aria-label="适应可用宽度">适宽</button>
+                <button id="pdPlus" type="button" title="放大" aria-label="放大">+</button>
+            </div>
+            <button type="button" id="pdSide" aria-label="展开或收起侧栏" aria-expanded="true" aria-controls="pdAside" title="展开或收起侧栏">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span>侧栏</span>
+            </button>
+        </nav>
+        <div class="pd-work">
+            <section class="pd-surface" aria-label="论文页面">
+                <div id="pdScroll" tabindex="0" aria-label="PDF 页面，可以点击文字直接输入">
+                    <div id="pdSheets"></div>
+                    <div id="pdBlank"><span class="pd-page-mark" aria-hidden="true"></span><strong>正在排版</strong><p>第一次打开会完整编译当前项目。</p></div>
+                    <textarea id="pdInput" aria-label="编辑 PDF 选中文字" spellcheck="false" wrap="off" autocorrect="off" autocomplete="off" hidden></textarea>
+                </div>
+                <div id="pdNotice" role="status" hidden></div>
+            </section>
+            <aside id="pdAside" aria-label="PDF 侧栏">
+                <div class="pd-tabs" role="group" aria-label="侧栏视图">
+                    <button type="button" id="pdEditTab" aria-pressed="true" aria-controls="pdEdit">编辑</button>
+                    <button type="button" id="pdSourceTab" aria-pressed="false" aria-controls="pdSource">源码</button>
+                    <button type="button" id="pdReportTab" aria-pressed="false" aria-controls="pdReport">排版</button>
+                    <button type="button" id="pdDismiss" aria-label="关闭侧栏">×</button>
+                </div>
+                <div class="pd-panel" id="pdEdit"></div>
+                <div class="pd-panel" id="pdSource" hidden>
+                    <div class="pd-row"><select id="pdSourceFile" aria-label="源码文件"></select><button type="button" id="pdGoSource" title="在工作台打开此源码">打开</button></div>
+                    <textarea id="pdSourceText" spellcheck="false" aria-label="编辑当前文件的完整源码"></textarea>
+                    <div class="pd-row"><span id="pdSourcePos"></span><button type="button" id="pdLocate">定位到 PDF</button></div>
+                </div>
+                <div class="pd-panel" id="pdReport" hidden></div>
+            </aside>
+        </div>
+        <footer class="pd-foot"><span id="pdLocation"></span><span id="pdCoverage"></span><span id="pdSave"></span></footer>
+    </section>
 
     <input id="importFiles" type="file" multiple hidden>
     <input id="importFolder" type="file" webkitdirectory multiple hidden>

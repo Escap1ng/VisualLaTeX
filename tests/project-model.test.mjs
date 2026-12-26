@@ -29,6 +29,35 @@ test('recognizes LaTeX, BibTeX and PostScript extensions without changing filena
     assert.equal(ProjectModel.language('notes.md'), 'text');
 });
 
+test('a project snapshot is detached, contains only persisted fields, and remains stable over undo', () => {
+    const model = new ProjectModel({files:[textFile('main.tex', '\ufeffA\r\nB\n'),
+        {path:'asset.pdf',kind:'binary',base64:'AQID'}],mainPath:'main.tex'});
+    const raw = model.serialize(), before = model.snapshot(), draft = model.snapshot();
+    draft.files[0].text = 'changed';
+    draft.files[1].base64 = '';
+    draft.files.pop();
+    assert.equal(model.serialize(), raw);
+    assert.deepEqual(plain(before.files[0]), {path:'main.tex',kind:'text',text:'\ufeffA\r\nB\n',encoding:'utf-8'});
+    model.update('new');
+    assert.equal(JSON.stringify(before), raw);
+    model.undo();
+    assert.equal(JSON.stringify(model.snapshot()), raw);
+});
+
+test('binary validation handles a multi-megabyte figure and still rejects bad padding', () => {
+    const image = Buffer.alloc(8 * 1024 * 1024, 21);
+    const load = base64 => new ProjectModel({files: [{path: 'large.png', kind: 'binary', base64}]});
+    const encoded = image.toString('base64');
+    const model = load(encoded);
+    assert.equal(model.totalBytes, image.length);
+    assert.equal(model.get().base64, encoded);
+    for (const invalid of ['A', 'AAA', 'AA=', 'AA=A', 'A===', '====', 'AA==AA==', ' A==', 'AAA\n',
+        encoded.slice(0, -4) + 'A!==']) assert.throws(() => load(invalid), /Base64/);
+    for (const [value, size] of [['', 0], ['AA==', 1], ['AAA=', 2], ['AAAA', 3]]) {
+        assert.equal(load(value).totalBytes, size);
+    }
+});
+
 test('binary resources retain exact base64 through project serialization', () => {
     const binary = {path: 'images/picture.png', kind: 'binary', base64: 'AP9BQgo='};
     const model = ProjectModel.deserialize(new ProjectModel({files: [binary]}).serialize());

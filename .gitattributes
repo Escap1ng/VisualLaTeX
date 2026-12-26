@@ -1,2 +1,7 @@
 # Vendored files must retain their registry bytes for manifest verification.
 vendor/mathlive/** -text
+vendor/pdfjs/** -text -diff
+vendor/pdfjs/manifest.json -text diff
+examples/**/*.pdf -text -diff
+examples/**/*.tex text eol=lf
+*.cmd text eol=crlf

@@ -4,6 +4,26 @@ import http from 'node:http';
 import {createWorkspaceServer} from '../server/server.mjs';
 
 const PDF = Buffer.from('%PDF-1.4\nfixture bytes\n%%EOF');
+test('incremental jobs use only server-held checkpoints and cannot be downloaded through the export URL',async t=>{
+    const checkpoint={private:'secret auxiliary bytes'};
+    const f=await fixture(t,{compiler:async(_,settings)=>{
+        const reuse=settings.checkpoint===checkpoint;
+        return {pdf:PDF,layout:{build:{verified:!reuse}},checkpoint};
+    }});
+    const start=async extra=>f.completed((await (await f.compile({...payload,...extra})).json()).id);
+    const full=await start({interactive:true,checkpoint});
+    assert.ok(full.pdfUrl);
+    assert.ok(!JSON.stringify(full).includes('secret'));
+    const draft=await start({interactive:true,baseJob:full.id});
+    assert.ok(draft.draftUrl);
+    assert.equal(draft.pdfUrl,undefined);
+    assert.equal((await f.call(draft.draftUrl)).status,200);
+    assert.equal((await f.call('/api/jobs/'+draft.id+'/pdf')).status,409);
+    assert.equal((await f.call('/api/jobs/'+draft.id+'/preview')).status,409);
+    assert.ok((await start({baseJob:full.id})).pdfUrl);
+    assert.ok((await start({interactive:true,baseJob:draft.id})).pdfUrl);
+    assert.ok((await start({interactive:true,baseJob:'unknown'})).pdfUrl);
+});
 const ENGINES = {latex: {available: true, engine: 'tectonic', label: 'Tectonic', executable: '/private/tectonic'},
     postscript: {available: true, engine: 'ghostscript', label: 'Ghostscript'}};
 const payload = {kind: 'latex', mainPath: 'main.tex', project: {format: 'visual-workspace', version: 1,
@@ -74,6 +94,25 @@ test('visual editor modules and bundled math fonts have usable MIME types withou
         '/vendor/mathlive/fonts/..%2f..%2f..%2fserver%2fserver.mjs', '/vendor/mathlive/fonts/%2e%2e%5cserver%5cserver.mjs']) {
         assert.equal((await fetch(f.url + path)).status, 404, path);
     }
+});
+
+test('PDF worker and maps are offline, only the authenticated job can return layout data', async t => {
+    const layout = {paths:['main.tex'],pages:{1:[['g',0,2,22,23,0,0,0]]}};
+    const f = await fixture(t,{compiler:async()=>({pdf:PDF,layout})});
+    for (const file of ['build/pdf.min.mjs','build/pdf.worker.min.mjs','cmaps/Adobe-GB1-UCS2.bcmap',
+        'standard_fonts/FoxitSerif.pfb','wasm/openjpeg.wasm']) {
+        const res = await fetch(f.url+'/vendor/pdfjs/'+file,{method:'HEAD'});
+        assert.equal(res.status,200,file);
+        if (file.endsWith('.mjs')) assert.match(res.headers.get('content-type'),/javascript/);
+    }
+    for (const file of ['manifest.json','LICENSE','build/pdf.sandbox.min.mjs','../server/server.mjs']) {
+        assert.equal((await fetch(f.url+'/vendor/pdfjs/'+file)).status,404);
+    }
+    const {id} = await (await f.compile()).json();
+    assert.equal((await f.completed(id)).hasLayout,true);
+    const endpoint = '/api/jobs/'+id+'/layout';
+    assert.equal((await fetch(f.url+endpoint)).status,403);
+    assert.deepEqual(await (await f.call(endpoint)).json(),layout);
 });
 
 test('cross-origin requests, DNS-rebinding hosts and missing tokens cannot invoke compilers', async t => {

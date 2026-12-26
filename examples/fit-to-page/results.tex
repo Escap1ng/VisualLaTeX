@@ -1,0 +1,12 @@
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.85\textwidth]{timing.pdf}
+\caption{Mean response time by cache capacity in entries.}
+\label{fig:time}
+\end{figure}
+\section{Where are the savings?}
+Let $t_0$ be the mean time with no cache, and $t_k$ the mean time for a cache with room for $k$ entries. We measure the fraction of time saved as
+\begin{equation}\label{eq:gain}
+ g(k) = \frac{t_0 - t_k}{t_0}.
+\end{equation}
+Using Equation~\ref{eq:gain}, a cache of 128 entries saves about 39\% of the original time. Increasing capacity from 256 to 512 entries saves only one additional millisecond per request.
