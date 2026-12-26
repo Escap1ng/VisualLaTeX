@@ -4,6 +4,26 @@ import http from 'node:http';
 import {createWorkspaceServer} from '../server/server.mjs';
 
 const PDF = Buffer.from('%PDF-1.4\nfixture bytes\n%%EOF');
+test('incremental jobs use only server-held checkpoints and cannot be downloaded through the export URL',async t=>{
+    const checkpoint={private:'secret auxiliary bytes'};
+    const f=await fixture(t,{compiler:async(_,settings)=>{
+        const reuse=settings.checkpoint===checkpoint;
+        return {pdf:PDF,layout:{build:{verified:!reuse}},checkpoint};
+    }});
+    const start=async extra=>f.completed((await (await f.compile({...payload,...extra})).json()).id);
+    const full=await start({interactive:true,checkpoint});
+    assert.ok(full.pdfUrl);
+    assert.ok(!JSON.stringify(full).includes('secret'));
+    const draft=await start({interactive:true,baseJob:full.id});
+    assert.ok(draft.draftUrl);
+    assert.equal(draft.pdfUrl,undefined);
+    assert.equal((await f.call(draft.draftUrl)).status,200);
+    assert.equal((await f.call('/api/jobs/'+draft.id+'/pdf')).status,409);
+    assert.equal((await f.call('/api/jobs/'+draft.id+'/preview')).status,409);
+    assert.ok((await start({baseJob:full.id})).pdfUrl);
+    assert.ok((await start({interactive:true,baseJob:draft.id})).pdfUrl);
+    assert.ok((await start({interactive:true,baseJob:'unknown'})).pdfUrl);
+});
 const ENGINES = {latex: {available: true, engine: 'tectonic', label: 'Tectonic', executable: '/private/tectonic'},
     postscript: {available: true, engine: 'ghostscript', label: 'Ghostscript'}};
 const payload = {kind: 'latex', mainPath: 'main.tex', project: {format: 'visual-workspace', version: 1,

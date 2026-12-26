@@ -7,6 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import '../src/js/project-model.js';
 import {collectLayout, sidecars} from './sync-map.mjs';
+import {saveCheckpoint, resumePlan, restoreAux, reuseBibliography, converged} from './incremental.mjs';
 
 const ProjectModel = globalThis.ProjectModel;
 const MAX_LOG_BYTES = 512 * 1024;
@@ -188,6 +189,8 @@ export async function compileProject(project, options = {}) {
     const engines = options.engines || await discoverEngines();
     const engine = engines[kind];
     if (!engine?.available || !engine.executable) throw new CompilationError(kind === 'latex' ? '未找到 LaTeX 引擎，请安装 Tectonic 或 XeLaTeX 并重启服务' : '未找到 Ghostscript，请安装后重启服务', 'ENGINE_MISSING');
+    const interactive=options.interactive===true && kind==='latex' && engine.engine==='xelatex';
+    const resume=interactive && resumePlan({...validated,engine,prior:options.checkpoint,allowChapters:options.allowChapters!==false});
     const temporaryParent = path.resolve(options.temporaryParent || os.tmpdir());
     const jobDirectory = await mkdtemp(path.join(temporaryParent, 'visuallatex-compile-'));
     const sourceDirectory = path.join(jobDirectory, 'project');
@@ -215,6 +218,7 @@ export async function compileProject(project, options = {}) {
     let log = '';
     let lastPass = '';
     let passes = 0;
+    let restored=0, reusedBib=false;
     const started = Date.now();
     const run = async (command, args, workingDirectory = cwd, extraEnv = {}) => {
         if (abort.signal.aborted) throw abort.signal.reason;
@@ -232,7 +236,8 @@ export async function compileProject(project, options = {}) {
             const target = path.resolve(sourceDirectory, file.path);
             if (!target.startsWith(sourceDirectory + path.sep)) throw new CompilationError('文件路径越出项目', 'INVALID_PATH');
             await mkdir(path.dirname(target), {recursive: true});
-            await writeFile(target, fileBytes(file), {flag: 'wx'});
+            const staged=resume?.chapters && target===mainFile ? {...file,text:resume.chapters.staged}:file;
+            await writeFile(target, fileBytes(staged), {flag: 'wx'});
             // \include{chapters/name} writes a separate .aux below outdir.
             if (kind === 'latex' && file.kind === 'text' && /\.tex$/i.test(file.path) && target !== mainFile) {
                 const rel = path.relative(cwd,target).split(path.sep).join('/');
@@ -278,12 +283,15 @@ export async function compileProject(project, options = {}) {
             if (tectonicError) throw tectonicError;
         } else if (engine.engine === 'xelatex') {
             output = path.join(outputDirectory, 'visual-workspace.pdf');
+            restored=await restoreAux(resume,outputDirectory,auxPaths);
             // Older TeX Live rejects absolute inputs with openin_any=p. The ./ prefix also keeps leading dashes literal.
             const input = './' + path.basename(mainFile);
             const args = ['-no-shell-escape', '-no-parse-first-line', '-synctex=1', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
                 '-jobname=visual-workspace', '-output-directory=' + outputDirectory, input];
             await run(engine.executable, args);
-            const aux = await readFile(path.join(outputDirectory, 'visual-workspace.aux'), 'utf8').catch(() => '');
+            const aux = await readBounded(path.join(outputDirectory, 'visual-workspace.aux'), 4*1024*1024).then(b=>b.toString('utf8'),()=>'');
+            const snapshot=()=>sidecars(outputDirectory,'visual-workspace',auxPaths);
+            const first=resume?await snapshot():null;
             const bcf = await access(path.join(outputDirectory, 'visual-workspace.bcf')).then(() => true, () => false);
             // kpathsea brace-expands absolute TEMP paths. Resolve the staged
             // project relative to the bibliography tool's working directory.
@@ -293,13 +301,18 @@ export async function compileProject(project, options = {}) {
                 if (!engine.biber) throw new CompilationError('项目使用 BibLaTeX/Biber，但未找到 biber 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
                 await run(engine.biber, ['--input-directory', outputDirectory, '--output-directory', outputDirectory, 'visual-workspace'], cwd,
                     {BIBINPUTS: inputsFrom(cwd)});
+            } else if (/\\bibdata\{/.test(aux) && resume && reuseBibliography(resume.aux,first)) {
+                reusedBib=true;
             } else if (/\\bibdata\{/.test(aux)) {
                 if (!engine.bibtex) throw new CompilationError('项目使用 BibTeX，但未找到 bibtex 引擎', 'BIBLIOGRAPHY_ENGINE_MISSING');
                 const searchPath = inputsFrom(outputDirectory);
                 await run(engine.bibtex, ['visual-workspace'], outputDirectory, {BIBINPUTS: searchPath, BSTINPUTS: searchPath});
             }
-            await run(engine.executable, args);
-            await run(engine.executable, args);
+            const bibChanged=bcf || (/\\bibdata\{/.test(aux) && !reusedBib);
+            if (!resume || bibChanged || !converged(resume.aux,first,lastPass)) {
+                await run(engine.executable, args);
+                if (!resume || bibChanged || !converged(first,await snapshot(),lastPass)) await run(engine.executable, args);
+            }
         } else throw new CompilationError('不支持此编译引擎', 'ENGINE_UNSUPPORTED');
         const pdf = await readBounded(output, MAX_PDF_BYTES).catch(error => {
             if (error.code === 'ENOENT') throw new CompilationError('引擎未生成 PDF，请检查日志', 'PDF_MISSING');
@@ -308,15 +321,18 @@ export async function compileProject(project, options = {}) {
         if (!pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new CompilationError('引擎返回的文件不是有效 PDF', 'INVALID_OUTPUT');
         const finalLogs = await savedLog(outputDirectory);
         log = boundedLog(log + finalLogs);
-        let layout;
+        let layout,checkpoint;
         if (kind === 'latex') {
             const basename = engine.engine === 'xelatex' ? 'visual-workspace' : path.parse(mainFile).name;
             const aux = await sidecars(outputDirectory,basename,auxPaths);
             layout = await collectLayout({directory:outputDirectory, basename, cwd, sourceDirectory, files:validated.files,
                 aux, log:lastPass + '\n' + finalLogs});
-            layout.build = {mode:'full',passes,elapsedMs:Date.now()-started};
+            layout.build = {mode:resume?.chapters?'chapters':resume?'incremental':'full',passes,
+                elapsedMs:Date.now()-started,verified:!resume,restored,reusedBib,
+                prefix:resume?.chapters?.prefix||0,skipped:resume?.chapters?.skipped||0};
+            if (interactive && !resume) checkpoint=saveCheckpoint({...validated,engine,aux,layout});
         }
-        return {pdf, log, layout, engine: engine.label || engine.engine, mainPath: validated.mainPath};
+        return {pdf, log, layout, checkpoint, engine: engine.label || engine.engine, mainPath: validated.mainPath};
     } catch (error) {
         log = boundedLog(log + (error.log || '') + await savedLog(outputDirectory));
         const reason = abort.signal.aborted ? abort.signal.reason : error;
