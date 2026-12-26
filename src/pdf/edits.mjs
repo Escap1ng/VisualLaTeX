@@ -1,0 +1,168 @@
+import {decodeRun,escapeText,newlineOf} from './syntax.mjs';
+import {fractionText,tableChanges} from './structures.mjs';
+
+export function patch(path,source,start,end,replacement) {
+    if (!Number.isSafeInteger(start) || start<0 || !Number.isSafeInteger(end) || end<start || end>source.length)
+        throw new Error('找不到原始源码区间');
+    return {path,start,end,original:source.slice(start,end),replacement};
+}
+export function minimalChange(before,after,hint=null) {
+    let start=0,end=before.length,stop=after.length;
+    // If the user deleted the first of two identical strings, keep the second
+    // one even if the first has a different LaTeX representation.
+    if (hint && Number.isInteger(hint.start) && hint.start>=0 && hint.start<=hint.end && hint.end<=end) {
+        const delta=before.length-after.length;
+        let a=hint.start,b=hint.end;
+        if (a===b && delta>0) {
+            if (/Backward/.test(hint.type)) a-=delta;
+            else b+=delta;
+        }
+        if (a>=0 && b<=end && b-delta>=a && after.startsWith(before.slice(0,a)) && after.endsWith(before.slice(b))
+            && !/[\udc00-\udfff]/.test(before[a]||'') && !/[\udc00-\udfff]/.test(before[b]||'')) {
+            return {start:a,end:b,value:after.slice(a,b-delta)};
+        }
+    }
+    while (start<end && start<stop && before[start]===after[start]) start++;
+    if (/[\udc00-\udfff]/.test(before[start]||'')) start--;
+    while (end>start && stop>start && before[end-1]===after[stop-1]) {end--;stop--;}
+    if (/[\udc00-\udfff]/.test(before[end]||'')) {end++;stop++;}
+    return {start,end,value:after.slice(start,stop)};
+}
+export function sourceRun(text) {
+    const offsets=[0];
+    let value='';
+    for(let i=0;i<text.length;) {
+        const c=text[i++];
+        if (c==='\r' && text[i]==='\n') i++;
+        value+=c==='\r'?'\n':c;
+        offsets.push(i);
+    }
+    return {value,offsets};
+}
+
+export class RunBuffer {
+    constructor(file,start=0,end=file.text.length,source=false) {
+        this.path=file.path;
+        this.source=source;
+        this.newline=newlineOf(file.text);
+        const run=source ? sourceRun(file.text.slice(start,end)) : decodeRun(file.text,start,end);
+        this.value=run.value;
+        this.offsets=source && start ? run.offsets.map(o=>o+start) : run.offsets;
+    }
+    get start(){return this.offsets[0];}
+    get end(){return this.offsets.at(-1);}
+    visible(offset) {
+        let a=0,b=this.offsets.length-1;
+        while (a<b) {
+            const m=(a+b)>>>1;
+            if (this.offsets[m]<offset) a=m+1; else b=m;
+        }
+        return a;
+    }
+    change(text,value,hint) {
+        if (this.value===value) return null;
+        const diff=minimalChange(this.value,value,hint);
+        let encoded='';
+        const mid=[];
+        const start=this.offsets[diff.start],end=this.offsets[diff.end];
+        for(let i=0;i<diff.value.length;i++) {
+            const c=diff.value[i];
+            encoded+=this.source ? (c==='\n'?this.newline:c) : escapeText(c,this.newline);
+            mid.push(start+encoded.length);
+        }
+        const change=patch(this.path,text,start,end,encoded);
+        const delta=encoded.length-(end-start);
+        // Leave the old buffer intact until the model accepts every patch.
+        const next=Object.assign(Object.create(RunBuffer.prototype),this,{
+            value,offsets:this.offsets.slice(0,diff.start+1).concat(mid,this.offsets.slice(diff.end+1).map(p=>p+delta))
+        });
+        return {change,next};
+    }
+}
+
+export function formatRun(text,buffer,start,end,name,styles=[]) {
+    if (!['textit','textbf','underline','emph','texttt'].includes(name)) throw new Error('不支持该格式');
+    if (start===end) throw new Error('请先选中一段文字');
+    const a=buffer.offsets[start], b=buffer.offsets[end];
+    const style=styles.find(entry=>entry.name===name && entry.a===a && entry.b===b);
+    if (style) return patch(buffer.path,text,style.start,style.end,text.slice(a,b));
+    return patch(buffer.path,text,a,b,'\\'+name+'{'+text.slice(a,b)+'}');
+}
+export function nodePatch(index,node,value,start=node.a,end=node.b) {
+    const file=index.files.get(node.path);
+    if (!file || index.byId.get(node.id)!==node) throw new Error('选区已过期，请重新定位');
+    return patch(node.path,file.text,start,end,value);
+}
+export function changeWidth(index,node,fraction) {
+    const {width,canInsert,file}=node.image;
+    if (width) return nodePatch(index,node,fractionText(fraction,index.files.get(node.path).text.slice(width.a,width.b)),width.a,width.b);
+    if (canInsert) return nodePatch(index,node,'[width='+fractionText(fraction)+'\\linewidth]',file.start,file.start);
+    throw new Error('图片使用了组合尺寸或变换，请在源码中调整');
+}
+export function changePlacement(index,node,value) {
+    if (!/^(?:!?[htbp]+!?|H|)$/.test(value)) throw new Error('无效的浮动位置');
+    const p=node.placement;
+    if (p && value) return nodePatch(index,node,value,p.a,p.b);
+    return nodePatch(index,node,value?'['+value+']':'',p?.start??node.openEnd,p?.end??node.openEnd);
+}
+export function editMacro(index,node,value,shared) {
+    if (node.kind!=='macro' || !node.definition?.simple) throw new Error('请检查宏定义');
+    if (/[\r\n]/.test(value)) throw new Error('简单宏只支持单行文本');
+    if (!value.length) throw new Error('请输入非空的宏值');
+    const definition=node.definition;
+    if (shared) {
+        const file=index.files.get(definition.path);
+        const buffer=new RunBuffer(file,definition.a,definition.b);
+        return buffer.change(file.text,value)?.change || null;
+    }
+    // An unbraced control word consumes following spaces. Preserve this rule
+    // even when the selected occurrence becomes literal text.
+    const source=index.files.get(node.path).text;
+    let end=node.end;
+    if (node.bare) while (/[ \t]/.test(source[end]||'')) end++;
+    return nodePatch(index,node,'{'+escapeText(value)+'}',node.start,end);
+}
+const KEY=/^[^\s,\\{}\[\]%#$&^~\u0000-\u001f]+$/u;
+export function changeReference(index,node,keys) {
+    const values=keys.split(',').map(s=>s.trim());
+    if (!['reference','citation'].includes(node.kind) || values.some(s=>!KEY.test(s))) throw new Error('引用键无效');
+    if (values.length>1 && node.kind==='reference' && !/^(?:cref|cpageref)$/i.test(node.name)) throw new Error('此命令只支持一个引用键');
+    const original=index.files.get(node.path).text.slice(node.start,node.end);
+    if (globalThis.VisualReferences?.rewrite) {
+        const next=globalThis.VisualReferences.rewrite(original,{keys:values});
+        const diff=minimalChange(original,next);
+        return nodePatch(index,node,diff.value,node.start+diff.start,node.start+diff.end);
+    }
+    return nodePatch(index,node,values.join(', '));
+}
+export function renameLabel(index,from,to) {
+    if (!KEY.test(to) || !KEY.test(from)) throw new Error('标签键不能包含空格、逗号或 LaTeX 控制字符');
+    const labels=index.nodes.filter(n=>n.kind==='label');
+    if (labels.filter(n=>n.keys.some(k=>k.key===from)).length!==1) throw new Error('标签不存在或有重名，请先定位唯一的定义');
+    if (from===to) return [];
+    if (labels.some(n=>n.keys.some(k=>k.key===to))) throw new Error('已有同名标签');
+    const changes=[];
+    for (const n of index.nodes) if (n.kind==='reference' || n.kind==='label') {
+        for (const key of n.keys) if (key.key===from) changes.push(nodePatch(index,n,to,key.start,key.end));
+    }
+    return changes;
+}
+export function editGrid(index,node,operation,row,col) {
+    const text=index.files.get(node.path).text;
+    return tableChanges(text,node.grid,operation,row,col).map(edit=>nodePatch(index,node,edit.replacement,edit.start,edit.end));
+}
+export function movePoint(index,node,point,x,y) {
+    const p=node.points[point];
+    if (!p) throw new Error('无法读取 TikZ 坐标');
+    return [[p.x,x],[p.y,y]].flatMap(([coord,value])=>{
+        if (!/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value) || !Number.isFinite(+value) || Math.abs(+value)>10000)
+            throw new Error('坐标必须为有效数字');
+        return value===coord.value ? []:[nodePatch(index,node,value,coord.start,coord.end)];
+    });
+}
+
+export function trialProject(project,changes) {
+    const copy=globalThis.ProjectModel.deserialize(project);
+    copy.applyEdits(changes,{revision:copy.revision});
+    return JSON.parse(copy.serialize());
+}
