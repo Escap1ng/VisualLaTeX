@@ -104,3 +104,22 @@ test('inline math requires paired marks and display equation uses inner box excl
     f.layout.pages[1].splice(1,1);
     assert.equal(align(f.index,f.layout,f.traces).pages[0].boxes.filter(b=>b.kind==='math').length,1);
 });
+test('a math glyph cannot be assigned to a neighbouring literal, style or reference on the same row',()=>{
+    const hello=fixture('A $A$ A \\textbf{A}.',[[['A A A A.',2,100,[['$',0,2,20,100,0,0,0],['$',0,2,25,100,0,0,0]]]]]);
+    const first=hello.hit(12),math=hello.hit(22),third=hello.hit(32),bold=hello.hit(42);
+    assert.equal(first.kind,'text');
+    assert.equal(math.kind,'math');
+    assert.equal(hello.index.byId.get(first.id).start,hello.index.files.get('main.tex').text.indexOf('A'));
+    assert.notEqual(first.id,third.id);
+    assert.equal(hello.index.byId.get(bold.id).styles[0].name,'textbf');
+    const ref=fixture('\\ref{x} \\textbf{1} $1$ plus 1.',
+        [[['1 1 1 plus 1.',2,100,[['$',0,2,30,100,0,0,0],['$',0,2,35,100,0,0,0]]]]],'',{labels:[{key:'x',number:'1'}]});
+    assert.equal(ref.hit(12).kind,'reference');
+    assert.equal(ref.index.byId.get(ref.hit(22).id).styles[0].name,'textbf');
+    assert.equal(ref.hit(32).kind,'math');
+});
+test('opaque macro output cannot turn a following punctuation mark into proof of adjacency',()=>{
+    const f=fixture('\\textbf{Beta} \\twice{Beta}.',[[['Beta Beta Beta.',2,100]]]);
+    assert.equal(f.hit(63),null);
+    assert.equal(f.hit(78),null);
+});

@@ -86,8 +86,10 @@ function displayMath(maps,node) {
             // XeTeX can wrap the equation and its number in an outer hbox.
             // Select the formula itself when there is a narrower inner box.
             const outer=pool.reduce((a,b)=>a.h>b.h+0.2 || (Math.abs(a.h-b.h)<0.2&&a.w>=b.w)?a:b);
+            const numbered=pool.some(m=>m!==outer && Math.abs(m.y-outer.y)<0.2 &&
+                m.x>outer.x+outer.w*0.6 && Math.abs(m.x+m.w-outer.x-outer.w)<0.3);
             const inner=pool.find(m=>m!==outer && Math.abs(m.x-outer.x)<0.2 &&
-                Math.abs(m.y-outer.y)<0.2 && m.h>=outer.h*0.72 && m.w<outer.w*0.95);
+                Math.abs(m.y-outer.y)<0.2 && m.h>=outer.h*(numbered?0.45:0.72) && m.w<outer.w*0.95);
             maps.put(node,boxOf(inner||outer));
         } else {
             const broad=pool.filter(m=>m.w>25);

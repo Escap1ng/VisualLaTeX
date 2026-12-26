@@ -71,6 +71,18 @@ async function hit(...params) {
     const pos=await location(...params);
     await page.mouse.click(pos.x,pos.y);
 }
+// Select an occurrence by painted glyph order, never by its proposed source
+// mapping. This catches a plausible-looking hit over the wrong token.
+async function hitGlyph(value,occurrence) {
+    const at=await page.evaluate(({value,occurrence})=>{
+        const d=visualWorkspace.pdfStudio;
+        const g=d.paper.pages[0].trace.glyphs.filter(x=>x.str===value)[occurrence];
+        if (!g) throw new Error('Missing painted glyph '+value+' #'+occurrence);
+        const r=d.view.pages[0].el.getBoundingClientRect();
+        return {x:r.left+(g.x+g.w*0.5)*d.view.scale,y:r.top+(g.y-g.em*0.24)*d.view.scale};
+    },{value,occurrence});
+    await page.mouse.click(at.x,at.y);
+}
 async function coverage() {
     const c=await page.evaluate(()=>visualWorkspace.pdfStudio.paper.maps.coverage);
     assert.ok(c.glyphs>0);
@@ -284,6 +296,35 @@ See \eqref{a} and \eqref{b}.
         await page.waitForSelector('#formulaModal.show');
         await page.click('#btnInsertFormula');
         assert.equal(await text(),source.replace('(0,1)','(0.5,1)'));
+    });
+    await scenario('ownership',async()=>{
+        const source=String.raw`\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\section{Test}\label{test}
+A $A$ A \textbf{A}.
+
+$x$ x $\frac{x}{x}$ x and more.
+
+\ref{test} \textbf{1} $1$ plus 1.
+
+\LaTeX\textbf{is} fun.
+\end{document}`;
+        await fromText('ownership',source);
+        await hitGlyph('x',3);
+        await page.waitForSelector('#formulaModal.show');
+        assert.equal(await page.inputValue('#formulaInput'),'\\frac{x}{x}');
+        await page.click('#formulaModalClose');
+        await hitGlyph('A',1);
+        await page.waitForSelector('#formulaModal.show');
+        assert.equal(await page.inputValue('#formulaInput'),'A');
+        await page.click('#formulaModalClose');
+        await hitGlyph('1',1);
+        assert.equal(await field('引用键').inputValue(),'test');
+        await hitGlyph('x',1);
+        await page.keyboard.press('Control+a');await page.keyboard.insertText('Q');
+        await ready();assert.equal(await text(),source.replace('$x$ x','$x$ Q'));
+        await undo();assert.equal(await text(),source);
     });
     await scenario('verification',async()=>{
         const source=String.raw`\documentclass{article}

@@ -20,6 +20,25 @@ function encode(value) {
     return {str,offsets};
 }
 
+// An equation or drawing may contain exactly the same letters as its
+// neighbours. Treat these glyphs as barriers, including superscripts and
+// denominators outside the prose baseline. Do not concatenate across them.
+function protectedRegions(page) {
+    const buckets=new Map();
+    for (const b of page.boxes) {
+        const start=Math.floor(Math.max(0,b.top-1)/12);
+        const end=Math.floor(Math.min(page.height,b.top+b.h+1)/12);
+        for (let key=start;key<=end;key++) {
+            if (!buckets.has(key)) buckets.set(key,[]);
+            buckets.get(key).push(b);
+        }
+    }
+    return g=>{
+        const x=g.x+g.w*0.5,y=g.y-g.em*0.24;
+        return buckets.get(Math.floor(y/12))?.some(b=>x>=b.x-0.05 && x<=b.x+b.w+0.05 && y>=b.top-0.4 && y<=b.top+b.h+0.4);
+    };
+}
+
 // A line can carry marks from several files. Never pick the tag of the
 // enclosing box alone (it can point to the next paragraph, or end{document}).
 function documentStream(traces,maps) {
@@ -27,6 +46,7 @@ function documentStream(traces,maps) {
     let str='';
     for (let p=0;p<traces.length;p++) {
         const page=maps.pages[p];
+        const reserved=protectedRegions(page);
         let row=null;
         const glyphs=traces[p].glyphs;
         for (let i=0;i<glyphs.length;i++) {
@@ -51,7 +71,7 @@ function documentStream(traces,maps) {
                 row.ignore=terminal || !row.marks.length;
             }
             if (row.ignore) continue;
-            const cleaned=canonical(g.str);
+            const cleaned=reserved(g)?'\0':canonical(g.str);
             const wrap=cleaned==='-' && (!next || Math.abs(next.y-g.y)>2);
             const u={g,row,wrap};
             for (let j=0;j<cleaned.length;j++) units.push(u);
@@ -141,7 +161,10 @@ function assign(stream,index,maps) {
     for (const nodes of index.byPath.values()) {
         let previous=null;
         for (const n of nodes) {
-            if (n.hidden || !textKind(n) || !n.value || n.value.length>120000 || stream.budget<=0) continue;
+            if (n.hidden || !textKind(n) || !n.value || n.value.length>120000 || stream.budget<=0) {
+                if (!n.hidden) previous=null;
+                continue;
+            }
             const code=encode(n.value);
             const options=n.typesetAt===null?[]:candidates(stream,n.typesetAt||n,code.str);
             const entry={node:n,code,options};
@@ -212,9 +235,9 @@ function assign(stream,index,maps) {
 
 export function align(index,layout,traces) {
     const maps=preparePages(traces,layout);
+    matchStructures(index,maps);
     const stream=documentStream(traces,maps);
     assign(stream,index,maps);
-    matchStructures(index,maps);
     for (const page of maps.pages) page.boxes.sort((a,b)=>a.top-b.top || a.x-b.x);
     maps.coverage={mapped:maps.byId.size,eligible:index.nodes.filter(n=>!n.hidden &&
         (textKind(n) || ['math','image','drawing'].includes(n.kind))).length,
