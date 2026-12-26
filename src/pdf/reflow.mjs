@@ -15,14 +15,14 @@ function limits(row,maps) {
     if (row.kind==='cell') {left=row.x;right=Math.min(right,row.x+row.w+4);}
     return {right:Math.min(page.width-1,Math.max(right,row.x+row.w)),left};
 }
-export function projectedRows(value,boxes,maps,measure) {
+export function projectedRows(value,boxes,maps,measure,continuation=null) {
     if (!boxes?.length) return [];
     // Very large pastes still write the complete source. Avoid materialising
     // a grapheme list and thousands of masks on top of the old PDF.
     if (value.length>24000 || boxes.length>800) return null;
     const widths=new Map();
     const boundaries=new Map();
-    let lineGap=boxes[0].em*1.42;
+    let lineGap=continuation?.gap || boxes[0].em*1.42;
     for (let i=1;i<boxes.length;i++) {
         const gap=boxes[i].y-boxes[i-1].y;
         if (gap>boxes[i].em && gap<boxes[i].em*2.4) {lineGap=gap;break;}
@@ -43,7 +43,7 @@ export function projectedRows(value,boxes,maps,measure) {
     for (let line=0;line<=chars.length && (offset<chars.length||forceLast);line++) {
         if (line>=boxes.length+12) return null;
         const base=boxes[Math.min(line,boxes.length-1)];
-        if (!boundaries.has(base)) boundaries.set(base,limits(base,maps));
+        if (!boundaries.has(base)) boundaries.set(base,continuation && base===boxes.at(-1)?continuation:limits(base,maps));
         const {right,left}=boundaries.get(base);
         const dy=Math.max(0,line+1-boxes.length)*lineGap;
         if (dy && base.top+dy+base.h>maps.pages[base.page-1].height) return null;

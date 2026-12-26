@@ -235,8 +235,13 @@ export class PDFView {
         const slot=this.pages[page-1],map=this.paper.maps.pages[page-1];
         if (!map || slot?.painted!==slot?.data || !slot?.canvas) return {};
         const r=sheet.getBoundingClientRect();
-        const x=(e.clientX-r.left)/this.scale,y=(e.clientY-r.top)/this.scale;
+        let x=(e.clientX-r.left)/this.scale,y=(e.clientY-r.top)/this.scale;
         const projected=this.rows?.find(b=>b.projected && b.page===page && y>=b.top-2 && y<=b.top+b.h+2 && x>=b.x-2 && x<=b.x+b.w+5);
+        if (!projected && this.flow?.page===page) {
+            const copy=this.flow.copies.findLast(c=>x>=c.toX && x<c.toX+c.w && y>=c.toY && y<c.toY+c.h);
+            if (copy) {x+=copy.x-copy.toX;y+=copy.top-copy.toY;}
+            else if (this.flow.clear.some(c=>x>=c.x && x<c.x+c.w && y>=c.top && y<c.top+c.h)) return {page,x,y};
+        }
         const box=projected||hitAt(map,x,y);
         return {box,page,x,y,origin:box?null:locateLine(map,x,y)};
     }
@@ -327,7 +332,7 @@ export class PDFView {
     clear() {
         this.hover(null);
         for (const p of this.pages) if (p.layer.childElementCount) p.layer.replaceChildren();
-        this.rows=null;this.grip=null;
+        this.rows=null;this.grip=null;this.flow=null;
     }
     pick(boxes,factor) {
         this.clear();
@@ -368,11 +373,37 @@ export class PDFView {
         label.textContent=Math.round(value*100)+'%';
         label.style.width=label.style.height='auto';
     }
-    drawText({boxes,rows,start,end,caret,focus,composition,preview=true}) {
+    continuation(flow) {
+        const slot=this.pages[flow.page-1],source=slot?.canvas;
+        if (!source || slot.painted!==slot.data) return;
+        this.flow=flow;
+        const rx=source.width/slot.data.trace.width,ry=source.height/slot.data.trace.height;
+        for (const b of flow.clear) this.marker({...b,page:flow.page},'pd-mask');
+        this.strips??=[];
+        for (const [i,b] of flow.copies.entries()) {
+            const w=Math.round(b.w*rx),h=Math.round(b.h*ry);
+            if (w<1 || h<1) continue;
+            const canvas=this.strips[i]??=el('canvas','pd-continuation');
+            const sx=Math.round(b.x*rx),sy=Math.round(b.top*ry);
+            const key=[this.ticket,flow.page,sx,sy,w,h].join(',');
+            if (canvas.dataset.region!==key) {
+                if (canvas.width!==w) canvas.width=w;
+                if (canvas.height!==h) canvas.height=h;
+                const ctx=canvas.getContext('2d',{alpha:false});
+                ctx.fillStyle='white';ctx.fillRect(0,0,w,h);
+                ctx.drawImage(source,sx,sy,w,h,0,0,w,h);
+                canvas.dataset.region=key;
+            }
+            place(canvas,{x:b.toX,top:b.toY,w:w/rx,h:h/ry},this.scale);
+            slot.layer.append(canvas);
+        }
+    }
+    drawText({boxes,rows,flow,start,end,caret,focus,composition,preview=true}) {
         this.clear();this.rows=preview || !rows?.[0]?.projected?rows:null;
         if (!rows?.length) return;
         if (preview && rows[0].projected) {
             for (const b of boxes) this.marker(b,'pd-mask');
+            if (flow) this.continuation(flow);
             for (const b of rows) {
                 const line=this.marker(b,'pd-provisional'+(composition?' pd-composing':''));
                 line.textContent=b.text||'\u200b';

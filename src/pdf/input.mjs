@@ -1,7 +1,8 @@
 import {RunBuffer,formatRun,patch} from './edits.mjs';
 import {isRun} from './index.mjs';
 import {caretAt} from './alignment.mjs';
-import {projectedRows,rowAt,cursorX} from './reflow.mjs';
+import {rowAt,cursorX} from './reflow.mjs';
+import {draftLayout} from './flow.mjs';
 import {linesOf,lineAt} from './syntax.mjs';
 import {joinRuns,paragraphSpan,mergeParagraphs} from './spans.mjs';
 import {$} from './view.mjs';
@@ -254,14 +255,16 @@ export class EditingInput {
         if (!a || this.desk.signal.aborted) return;
         const dirty=a.virtual || field.value!==(a.original??a.node.value);
         if (a.lastValue!==field.value || a.lastBoxes!==a.boxes || a.lastVirtual!==a.virtual) {
-            const preview=dirty?projectedRows(field.value,a.boxes,this.desk.paper.maps,(c,b)=>this.view.measure(c,b)):a.boxes;
+            const {rows:preview,flow}=dirty?draftLayout(field.value,a.boxes,this.desk.paper.maps,
+                (c,b)=>this.view.measure(c,b)):{rows:a.boxes};
+            a.flow=flow;
             a.rows=preview||a.boxes;
             if (!preview && !a.oversize) this.desk.notice('内容较长，完整文字将在编译后显示');
             a.oversize=!preview;
             a.lastBoxes=a.boxes;a.lastValue=field.value;a.lastVirtual=a.virtual;
         }
         const focus=document.activeElement===field;
-        const rect=this.view.drawText({boxes:a.boxes,rows:a.rows,start:field.selectionStart,end:field.selectionEnd,
+        const rect=this.view.drawText({boxes:a.boxes,rows:a.rows,flow:a.flow,start:field.selectionStart,end:field.selectionEnd,
             caret:activeEnd(field),focus,composition:!!this.composing,preview:!this.desk.fresh || !!this.composing});
         if (reveal && focus && rect) this.view.go(rect.page,rect);
         this.desk.tools();
@@ -295,8 +298,8 @@ export class EditingInput {
         }
         this.finishComposition();
         const at=box?.points?caretAt(box,x):null;
-        if (box?.id && this.active?.node.id===box.id && this.active.node.path===box.path &&
-            (box.projected || (!this.active.members && !this.active.virtual && !this.active.oversize))) {
+        if (box?.id && this.active && (box.projected || (this.active.node.id===box.id && this.active.node.path===box.path &&
+            !this.active.members && !this.active.virtual && !this.active.oversize))) {
             this.dragStart=event.shiftKey?(this.field.selectionDirection==='backward'?this.field.selectionEnd:this.field.selectionStart):at;
             this.field.focus(noScroll);
             range(this.field,this.dragStart,at);

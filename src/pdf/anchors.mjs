@@ -3,7 +3,7 @@
 const tag=(path,line)=>path+'\0'+line;
 export function preparePages(traces,layout) {
     const lines=new Map();
-    const pages=traces.map(({width,height,images,rotated},i)=>{
+    const pages=traces.map(({width,height,images,glyphs,rotated},i)=>{
         const page=i+1, rows=new Map(),marks=[],boxes=[];
         if (!rotated) for (const record of layout.pages?.[page]||[]) {
             const [type,file,line,x,y,w,up,down,column]=record;
@@ -21,7 +21,7 @@ export function preparePages(traces,layout) {
             const r=Math.round(y);
             return [r-1,r,r+1].flatMap(n=>rows.get(n)||[]).filter(m=>Math.abs(m.y-y)<0.85);
         }
-        return {page,width,height,marks,images:images||[],nearby,boxes};
+        return {page,width,height,marks,images:images||[],glyphs,nearby,boxes};
     });
     function marks(node,extra=0) {
         const out=[];
