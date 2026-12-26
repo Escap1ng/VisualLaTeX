@@ -40,19 +40,41 @@ async function ready(verified=true) {
     const error=await page.evaluate(()=>visualWorkspace.pdfStudio.error);
     assert.equal(error,null,'Expected a successfully compiled revision');
 }
+function checkFiles(actual,expected) {
+    assert.equal(actual.length,expected.length,'Unexpected project file count');
+    const files=new Map(actual.map(item=>[item.path,item.bytes]));
+    assert.equal(files.size,actual.length,'Duplicate project path');
+    for (const {path,bytes} of expected) {
+        assert.ok(files.has(path),'Missing '+path);
+        assert.ok(Buffer.from(files.get(path)).equals(bytes),'Changed bytes in '+path);
+    }
+}
+async function checkExport(expected) {
+    await page.click('#pdReportTab');
+    const pending=page.waitForEvent('download');
+    await click('导出项目 ZIP');
+    const bytes=await readFile(await (await pending).path());
+    checkFiles(await ProjectArchive.readZip(new Uint8Array(bytes)),expected);
+}
 async function load(zip) {
     page.once('dialog',dialog=>dialog.accept());
     await page.setInputFiles('#importProject',{name:zip.id+'.zip',mimeType:'application/zip',buffer:Buffer.from(zip.blob)});
     await page.waitForFunction(name=>visualWorkspace.model.name===name,zip.name);
-    const bytes=await page.evaluate(()=>visualWorkspace.exportEntries().map(item=>[item.path,Array.from(item.bytes)]));
-    for (const f of zip.files) assert.deepEqual(bytes.find(b=>b[0]===f.path)[1],Array.from(f.bytes));
+    const files=await page.evaluate(()=>visualWorkspace.exportEntries().map(({path,bytes})=>({
+        path,bytes:bytes.toBase64?.()??Array.from(bytes)
+    })));
+    for (const file of files) if (typeof file.bytes==='string') file.bytes=Buffer.from(file.bytes,'base64');
+    checkFiles(files,zip.files);
     await enter();
+}
+async function fromFiles(name,files) {
+    const comment=JSON.stringify({format:'visual-workspace',version:1,name,activePath:'main.tex',mainPath:'main.tex'});
+    await load({id:name,name,files,blob:ProjectArchive.writeZip(files,{comment})});
 }
 async function fromText(label,source) {
     const files=Object.entries(typeof source==='string'?{'main.tex':source}:source)
         .map(([path,data])=>({path,bytes:new TextEncoder().encode(data)}));
-    const comment=JSON.stringify({format:'visual-workspace',version:1,name:label,activePath:'main.tex',mainPath:'main.tex'});
-    await load({id:label,name:label,files,blob:ProjectArchive.writeZip(files,{comment})});
+    await fromFiles(label,files);
 }
 async function location(kind,index,ratio=0.3,part=0) {
     const pos=await page.evaluate(({kind,index,ratio,part})=>{
@@ -117,6 +139,33 @@ try {
     if (evidence) await mkdir(directory,{recursive:true});
     const channel=process.env.PDF_BROWSER || (process.platform==='win32'?'msedge':undefined);
     browser=await chromium.launch({channel,headless:true});
+    await scenario('reuse',async()=>{
+        let builds=0;
+        page.on('request',req=>{if (req.method()==='POST'&&req.url()===url+'/api/compile') builds++;});
+        const original=await text();
+        await page.click('#btnCompile');
+        await page.waitForFunction(()=>visualWorkspace.compilation.result && !visualWorkspace.compilation.busy);
+        const first=await page.evaluate(()=>visualWorkspace.compilation.result.jobId);
+        await page.click('#btnEditPreview');await ready();
+        assert.equal(await page.evaluate(()=>visualWorkspace.pdfStudio.paper.job),first);
+        assert.equal(builds,1);
+        await hit('text',0,0);
+        await page.keyboard.insertText('实测');
+        await ready();
+        assert.ok((await text()).includes('实测'));
+        await page.click('#pdBack');
+        assert.equal(await page.evaluate(()=>visualWorkspace.compilation.stale),true);
+        await enter();
+        assert.notEqual(await page.evaluate(()=>visualWorkspace.pdfStudio.paper.job),first);
+        await page.click('#pdUndo');await ready();
+        assert.equal(await text(),original);
+        await page.click('#pdBack');
+        assert.equal(await page.evaluate(()=>visualWorkspace.compilation.stale),false);
+        const before=builds;
+        await enter();
+        assert.equal(await page.evaluate(()=>visualWorkspace.pdfStudio.paper.job),first);
+        assert.equal(builds,before);
+    });
     await scenario('typing',async()=>{
         const original=await text();
         await enter();await coverage();await shot('paper');
@@ -149,7 +198,8 @@ try {
         await page.click('#pdBack');assert.equal(await text(),original);
     });
     await scenario('macros',async()=>{
-        await load(await example('direct-paper'));await coverage();
+        const source=await example('direct-paper');
+        await load(source);await coverage();
         const a=await text(chapterOne),root=await text();
         await hit('macro',1);
         await shot('macro-origin');
@@ -169,16 +219,7 @@ try {
         await click('更新参数');await ready();
         assert.equal(await text(chapterOne),a.replace('近岸浮标','A \\& B'));
         await undo();
-        await page.click('#pdReportTab');
-        const pending=page.waitForEvent('download');
-        await click('导出项目 ZIP');
-        const download=await pending;
-        const entries=await ProjectArchive.readZip(new Uint8Array(await readFile(await download.path())));
-        const source=await example('direct-paper');
-        for (const file of source.files) {
-            const item=entries.find(e=>e.path===file.path);
-            assert.deepEqual(item.bytes,file.bytes,file.path);
-        }
+        await checkExport(source.files);
     });
     await scenario('roundtrip',async()=>{
         const sub='数据 记录/海温曲线.tex';
@@ -191,28 +232,15 @@ try {
             {path:'文献/附录.bib',bytes:Buffer.from('% \xe9lan latin1\r\n','latin1')},
             {path:'说明/样本.bin',bytes:Buffer.from([10,0,0xfe,0xff,65,4,13])}
         ];
-        const name='带空格的中文目录';
-        const comment=JSON.stringify({format:'visual-workspace',version:1,name,activePath:'main.tex',mainPath:'main.tex'});
-        await load({id:'roundtrip',name,files,blob:ProjectArchive.writeZip(files,{comment})});
+        await fromFiles('带空格的中文目录',files);
         await coverage();
         await hitGlyph('目',0,0.1);
         await page.keyboard.insertText('测试\u3000% & ');await ready();
-        async function compare(expected) {
-            await page.click('#pdReportTab');
-            const pending=page.waitForEvent('download');
-            await click('导出项目 ZIP');
-            const bytes=await readFile(await (await pending).path());
-            const exported=await ProjectArchive.readZip(new Uint8Array(bytes));
-            assert.equal(exported.length,files.length);
-            for (const file of files) {
-                const result=exported.find(e=>e.path===file.path);
-                assert.deepEqual(Buffer.from(result.bytes),file.path===sub?Buffer.from(expected):file.bytes,file.path);
-            }
-        }
-        const revised=body.replace('目标词','测试\u3000\\% \\& 目标词');
-        await compare(revised);
-        await undo();await compare(body);
-        await page.click('#pdRedo');await ready();await compare(revised);
+        const revised=files.map(file=>file.path===sub
+            ? {path:sub,bytes:Buffer.from(body.replace('目标词','测试\u3000\\% \\& 目标词'))} : file);
+        await checkExport(revised);
+        await undo();await checkExport(files);
+        await page.click('#pdRedo');await ready();await checkExport(revised);
     });
     await scenario('layout',async()=>{
         await load(await example('fit-to-page'));await coverage();
