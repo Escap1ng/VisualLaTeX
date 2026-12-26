@@ -108,7 +108,10 @@ export class PDFStudio {
             if (!this.auto) clearTimeout(this.timer);
             this.tools();
         });
-        on($('pdfDesk'),'keydown',e=>this.shortcuts(e));
+        on(document,'keydown',e=>{
+            if ($('formulaModal')?.classList.contains('show')) return;
+            if (e.target===document.body || $('pdfDesk').contains(e.target)) this.shortcuts(e);
+        });
         on(window,'pagehide',e=>{
             if (e.persisted) this.stop();
             this.input.finishComposition();
@@ -274,11 +277,18 @@ export class PDFStudio {
         const last=document.activeElement;
         globalThis.openPdfFormula({source,environment:node?.name,display:node?.display,insert:!node,
             apply:(value,mode)=>{
-                if (this.model.revision!==revision) throw new Error('公式打开期间文档已变化，请重新选择');
+                if (this.signal.aborted || this.app.model!==this.model || this.model.revision!==revision)
+                    throw new Error('公式打开期间文档已变化，请重新选择');
                 if (node) {
                     if (value===source) return;
+                    // A full verification can replace the temporary index
+                    // without changing the source while MathLive is open.
+                    const current=this.index.byId.get(node.id);
+                    if (current?.kind!=='math' || current.a!==node.a || current.b!==node.b ||
+                        this.index.files.get(current.path).text.slice(current.a,current.b)!==source)
+                        throw new Error('未能确认原公式，请重新选择');
                     const diff=minimalChange(source,value.replace(/\r?\n/g,source.includes('\r\n')?'\r\n':'\n'));
-                    this.change(node,[nodePatch(this.index,node,diff.value,node.a+diff.start,node.a+diff.end)],'编辑公式');
+                    this.change(current,[nodePatch(this.index,current,diff.value,current.a+diff.start,current.a+diff.end)],'编辑公式');
                 } else this.input.insert(mode==='block'?'\\['+value+'\\]':'$'+value+'$','插入公式');
             },
             restore:()=>{(last?.isConnected && last!==document.body?last:$('pdScroll')).focus({preventScroll:true});}
@@ -435,6 +445,8 @@ export class PDFStudio {
             this.status('busy','正在更新页面…');
             const next=await openPaper(result,{project,mainPath:this.mainPath,revision,base,signal,cache:this.cache,
                 onProgress:(page,total)=>{if (!signal.aborted) this.status('busy','正在定位第 '+page+' / '+total+' 页');}});
+            try {await this.inspector.release(signal);}
+            catch (problem) {next.dispose();throw problem;}
             if (signal.aborted || this.model.revision!==revision || this.model!==this.app.model || this.signal.aborted) {
                 next.dispose();return false;
             }
@@ -466,6 +478,8 @@ export class PDFStudio {
         const selection=this.input.selection();
         const target=this.pending;
         const selected=this.selected;
+        const preserve=this.tab==='Edit' && !target && previous?.revision===next.revision;
+        const inspector=preserve?this.inspector.saveFields():null;
         const priorBox=this.input.anchor || pageFor(previous,selected)?.[0];
         const snap=this.view.capture(priorBox);
         this.paper=next;this.pending=null;this.error=null;this.log=next.log;
@@ -475,7 +489,10 @@ export class PDFStudio {
             this.full=next;
             this.snapshots=remember(this.snapshots,makeSnapshot(next,this.lastTitle));
         }
-        const node=next.index.find(target?.path||selection?.path||selected?.path,target?.start??selection?.start??selected?.start??0);
+        const original=next.index.byId.get(selected?.id);
+        const same=!target && original && (previous?.revision===next.revision ||
+            (selection && isRun(original) && original.start<=selection.start && original.end>=selection.end));
+        const node=same?original:next.index.find(target?.path||selection?.path||selected?.path,target?.start??selection?.start??selected?.start??0);
         const anchor=locateRange(next,node,target||selection)?.anchor;
         this.view.install(next,snap,anchor);
         if (previous && previous!==full && previous!==next) previous.dispose();
@@ -506,7 +523,10 @@ export class PDFStudio {
                 if (anchor) this.view.go(anchor.page,anchor);
             } else this.draw();
         }
-        if (this.tab==='Edit') this.inspector.edit();
+        if (this.tab==='Edit') {
+            this.inspector.edit();
+            if (inspector && this.selected?.id===selected?.id) this.inspector.restoreFields(inspector);
+        }
         if (this.tab==='Report') this.inspector.report();
         this.ready();this.location();
     }

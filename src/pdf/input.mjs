@@ -217,7 +217,7 @@ export class EditingInput {
             const span=joinRuns(paper.index,paper.maps,first,last);
             if (span) {
                 active.node=first;
-                active.modified=false;
+                active.modified=false;active.virtual=false;
                 this.desk.selected=first;
                 return this.expand(span,span.buffer.visible(backward?end:start),span.buffer.visible(backward?start:end));
             }
@@ -225,9 +225,17 @@ export class EditingInput {
         const node=isRun(current)&&current.start<=start&&current.end>=end?current:paper.index.find(path,start);
         const boxes=paper.maps.byId.get(node?.id);
         if (!isRun(node) || !boxes?.length || start<node.start || start>node.end || end>node.end) {
-            // At an empty paragraph or after a trailing space TeX might emit no
-            // glyph. Keep the live buffer and native focus until it emits one.
+            // There may be no glyph for an empty paragraph or trailing space.
+            // Keep the native buffer only at a known whitespace insertion
+            // point. Never paint unverified text over a finished PDF.
             if (active.boxes.some(b=>b.page>paper.pages.length)) return false;
+            const field=this.field,at=field.selectionStart;
+            const blank=!field.value.trim() || /\s/.test(field.value[at-1]||'') || /\s/.test(field.value[at]||'');
+            if (start!==end || !blank || active.buffer.value!==field.value || active.buffer.path!==path ||
+                start<active.buffer.start || end>active.buffer.end) {
+                this.desk.notice('新排版中无法确认原选区，已保留源码。请重新定位');
+                return false;
+            }
             active.virtual=true;
             this.draw();
             return true;
@@ -246,12 +254,15 @@ export class EditingInput {
         if (!a || this.desk.signal.aborted) return;
         const dirty=a.virtual || field.value!==(a.original??a.node.value);
         if (a.lastValue!==field.value || a.lastBoxes!==a.boxes || a.lastVirtual!==a.virtual) {
-            a.rows=dirty?projectedRows(field.value,a.boxes,this.desk.paper.maps,(c,b)=>this.view.measure(c,b)):a.boxes;
+            const preview=dirty?projectedRows(field.value,a.boxes,this.desk.paper.maps,(c,b)=>this.view.measure(c,b)):a.boxes;
+            a.rows=preview||a.boxes;
+            if (!preview && !a.oversize) this.desk.notice('内容较长，完整文字将在编译后显示');
+            a.oversize=!preview;
             a.lastBoxes=a.boxes;a.lastValue=field.value;a.lastVirtual=a.virtual;
         }
         const focus=document.activeElement===field;
         const rect=this.view.drawText({boxes:a.boxes,rows:a.rows,start:field.selectionStart,end:field.selectionEnd,
-            caret:activeEnd(field),focus,composition:!!this.composing});
+            caret:activeEnd(field),focus,composition:!!this.composing,preview:!this.desk.fresh || !!this.composing});
         if (reveal && focus && rect) this.view.go(rect.page,rect);
         this.desk.tools();
         this.desk.location();
@@ -284,7 +295,8 @@ export class EditingInput {
         }
         this.finishComposition();
         const at=box?.points?caretAt(box,x):null;
-        if (box?.id && this.active?.node.id===box.id && this.active.node.path===box.path && (!this.active.members || box.projected)) {
+        if (box?.id && this.active?.node.id===box.id && this.active.node.path===box.path &&
+            (box.projected || (!this.active.members && !this.active.virtual && !this.active.oversize))) {
             this.dragStart=event.shiftKey?(this.field.selectionDirection==='backward'?this.field.selectionEnd:this.field.selectionStart):at;
             this.field.focus(noScroll);
             range(this.field,this.dragStart,at);

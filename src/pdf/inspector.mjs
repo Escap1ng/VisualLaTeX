@@ -54,8 +54,63 @@ function details(caption,...items) {
 const asNumber=item=>item?(item.number||'未编号')+(item.page?' · 第 '+item.page+' 页':''):'无';
 const byKey=(index,key)=>index.nodes.find(n=>n.kind==='label'&&n.keys.some(k=>k.key===key));
 
+// A draft and the verified PDF use different object instances. Preserve
+// temporary form values by control identity, never by a positional index.
+function panelControls() {
+    const controls=new Map();
+    for (const el of $('pdEdit').querySelectorAll('input,select,textarea')) {
+        const label=el.closest('label');
+        const name=el.id || el.getAttribute('aria-label') || (label && Array.from(label.childNodes)
+            .filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join('').trim());
+        if (name) controls.set(el.type+' '+name,el);
+    }
+    return controls;
+}
 export class Inspector {
-    constructor(desk) {this.d=desk;}
+    constructor(desk) {
+        this.d=desk;
+        const root=$('pdEdit'),options={signal:desk.signal};
+        root.addEventListener('compositionstart',e=>{this.ime=e.target;},options);
+        const clear=()=>{this.ime=null;};
+        root.addEventListener('compositionend',clear,options);
+        root.addEventListener('focusout',clear,options);
+    }
+    async release(signal) {
+        // Finishing a background build must not interrupt a native IME
+        // composition or discard the last pointer event of a drag.
+        while (this.ime?.isConnected || this.d.view.pointer) {
+            signal.throwIfAborted();
+            await new Promise(resolve=>setTimeout(resolve,40));
+        }
+    }
+    saveFields() {
+        const root=$('pdEdit'),fields=[];
+        for (const [key,el] of panelControls()) fields.push({
+            key,value:el.value,checked:el.checked,focus:el===document.activeElement,
+            from:el.selectionStart,to:el.selectionEnd,top:el.scrollTop
+        });
+        return {fields,top:root.scrollTop,all:this.showAll,insert:this.inserting};
+    }
+    restoreFields(state) {
+        if (state.insert && this.d.input.active) this.insertReference(false);
+        if (state.all) this.expandList?.();
+        const controls=panelControls();
+        for (const s of state.fields) {
+            const el=controls.get(s.key);
+            if (!el) continue;
+            if (el.type==='checkbox') el.checked=s.checked;
+            else if (el.value!==s.value) {
+                if (el.tagName==='SELECT' && !Array.from(el.options).some(o=>o.value===s.value)) continue;
+                el.value=s.value;
+                if (el.tagName==='SELECT') el.dispatchEvent(new Event('change'));
+                else if (el.type==='search' || el.id==='pdImageWidth') el.dispatchEvent(new Event('input'));
+            }
+            if (s.focus) el.focus({preventScroll:true});
+            if (Number.isInteger(s.from)) el.setSelectionRange(s.from,s.to);
+            el.scrollTop=s.top;
+        }
+        $('pdEdit').scrollTop=state.top;
+    }
     button(caption,fn,cls='') {
         const control=create('button',cls,caption);
         control.type='button';
@@ -74,6 +129,7 @@ export class Inspector {
     edit() {
         const d=this.d,n=d.selected;
         const root=$('pdEdit');
+        this.showAll=false;this.inserting=false;this.expandList=null;
         root.replaceChildren();
         root.scrollTop=0;
         this.card=group();
@@ -153,7 +209,8 @@ export class Inspector {
         });
         function main(n){return ['heading','macro','argument','math','image','table','drawing','label','reference','citation'].includes(n.kind);}
         let all=false,limit=50;
-        const toggle=this.button('全部',()=>{all=!all;limit=50;toggle.textContent=all?'重点':'全部';paint();});
+        this.expandList=()=>{this.showAll=all=!all;limit=50;toggle.textContent=all?'重点':'全部';paint();};
+        const toggle=this.button('全部',this.expandList);
         const paint=()=>{
             const query=filter.value.trim().toLowerCase();
             list.replaceChildren();
@@ -217,8 +274,9 @@ export class Inspector {
         return [...new Set(cite?d.model.references().bibliography.map(item=>item.key):
             d.index.nodes.filter(n=>n.kind==='label').flatMap(n=>n.keys.map(k=>k.key)))];
     }
-    insertReference() {
+    insertReference(focus=true) {
         const d=this.d;
+        this.inserting=true;
         const type=dropdown([['交叉引用','ref'],['公式编号','eqref'],['页码','pageref'],['文献','cite']]);
         const value=input('');
         const select=dropdown([]);
@@ -234,7 +292,7 @@ export class Inspector {
                 if (!/^[^\s,\\{}\[\]%#$&^~\u0000-\u001f]+$/u.test(value.value)) throw new Error('请输入有效的引用键');
                 d.input.insert('\\'+type.value+'{'+value.value+'}','插入引用');
             }));
-        type.focus();
+        if (focus) type.focus();
     }
     label(node) {
         const d=this.d,index=d.index;

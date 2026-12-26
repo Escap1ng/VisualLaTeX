@@ -368,10 +368,10 @@ export class PDFView {
         label.textContent=Math.round(value*100)+'%';
         label.style.width=label.style.height='auto';
     }
-    drawText({boxes,rows,start,end,caret,focus,composition}) {
-        this.clear();this.rows=rows;
+    drawText({boxes,rows,start,end,caret,focus,composition,preview=true}) {
+        this.clear();this.rows=preview || !rows?.[0]?.projected?rows:null;
         if (!rows?.length) return;
-        if (rows[0].projected) {
+        if (preview && rows[0].projected) {
             for (const b of boxes) this.marker(b,'pd-mask');
             for (const b of rows) {
                 const line=this.marker(b,'pd-provisional'+(composition?' pd-composing':''));

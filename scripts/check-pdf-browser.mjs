@@ -180,7 +180,8 @@ try {
         await click('应用试排');await ready();
         assert.equal(await text('results.tex'),before.replace('0.85','0.84'));
         assert.equal(await page.locator('.pd-sheet').count(),1);
-        await undo();assert.equal(await text('results.tex'),before);
+        await page.keyboard.press('Control+z');await ready();
+        assert.equal(await text('results.tex'),before);
         assert.equal(await page.locator('.pd-sheet').count(),2);
         await hit('image',0);
         const grip=await page.locator('.pd-grip').boundingBox();
@@ -283,6 +284,44 @@ See \eqref{a} and \eqref{b}.
         await page.waitForSelector('#formulaModal.show');
         await page.click('#btnInsertFormula');
         assert.equal(await text(),source.replace('(0,1)','(0.5,1)'));
+    });
+    await scenario('verification',async()=>{
+        const source=String.raw`\documentclass{article}
+\title{Data compression}
+\author{Jade Wu}
+\date{Winter}
+\newcommand{\rate}{91\%}
+\begin{document}
+\maketitle
+Before \rate{} with $x+1$.
+
+One paragraph.
+\end{document}`;
+        await fromText('verification',source);await coverage();
+        await hit('heading',0,0);
+        await page.keyboard.insertText('Visual ');await ready();
+        assert.equal(await text(),source.replace('{Data','{Visual Data'));
+        await undo();
+        await hit('text',-1,1);await page.keyboard.insertText(' ');await ready();
+        assert.equal(await text(),source.replace('paragraph.','paragraph. '));
+        assert.equal(await page.locator('.pd-provisional,.pd-mask').count(),0);
+        assert.equal(await page.evaluate(()=>document.activeElement.id),'pdInput');
+        await page.keyboard.insertText('New.');await ready();
+        assert.equal(await text(),source.replace('paragraph.','paragraph. New.'));
+        // Rebuild the identical revision while another draft is being edited.
+        await hit('macro',0);await field('显示内容').fill('95%');
+        assert.ok(await page.evaluate(()=>visualWorkspace.pdfStudio.build({full:true})));
+        assert.equal(await field('显示内容').inputValue(),'95%');
+        assert.ok(await field('显示内容').evaluate(el=>el===document.activeElement));
+        await click('修改宏定义');await ready();
+        assert.equal(await text(),source.replace('paragraph.','paragraph. New.').replace('91','95'));
+        await hit('math',0);
+        await page.waitForSelector('#formulaModal.show');
+        await page.click('.formula-advanced summary');
+        await page.fill('#formulaInput','z+2');
+        assert.ok(await page.evaluate(()=>visualWorkspace.pdfStudio.build({full:true})));
+        await page.click('#btnInsertFormula');await ready();
+        assert.equal(await text(),source.replace('paragraph.','paragraph. New.').replace('91','95').replace('x+1','z+2'));
     });
     await scenario('chapters',async()=>{
         await fromText('chapters',{

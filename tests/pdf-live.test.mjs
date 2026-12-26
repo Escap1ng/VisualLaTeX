@@ -26,6 +26,13 @@ function layout(pages=1,extra={}) {
         build:{verified:true},warnings:[],...extra};
 }
 const base={index,project,verified:true,revision:7,layout:layout(2)};
+test('unbounded or off-page provisional text is never stamped onto the verified sheet',()=>{
+    const b={x:10,y:90,top:82,w:20,h:10,em:10,page:1};
+    const maps={pages:[{width:100,height:100,boxes:[],nearby:()=>[]}]};
+    assert.equal(projectedRows('a'.repeat(30000),[b],maps,()=>5),null);
+    assert.equal(projectedRows('A\nB\nC',[b],maps,()=>5),null);
+    assert.equal(projectedRows('AB',[b],maps,()=>5)[0].text,'AB');
+});
 test('heading hierarchy leaves the star, spacing, optional title, body and comments intact',()=>{
     const node=index.nodes.find(n=>n.kind==='heading');
     const change=changeHeading(index,node,'subsection');
