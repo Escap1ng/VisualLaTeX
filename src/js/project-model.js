@@ -1,4 +1,4 @@
-/* Canonical project files and per-file editing history. No DOM or network access. */
+/* Canonical files, revision-checked edits and linked per-file undo stacks. */
 (function (global) {
     'use strict';
 
@@ -167,6 +167,8 @@
             this._files = new Map();
             this._sizes = new Map();
             this._histories = new Map();
+            this.revision = 0;
+            this._sequence = 0;
             this._activePath = null;
             this._mainPath = null;
             this.totalBytes = 0;
@@ -194,9 +196,13 @@
         }
         get mainPath() { return this._mainPath; }
         set mainPath(path) {
-            if (path === null) { this._mainPath = null; return; }
+            if (path === null) {
+                if (this._mainPath !== null) this.revision++;
+                this._mainPath = null; return;
+            }
             const normalized = validatePath(path);
             if (this._files.get(normalized)?.kind !== 'text') throw new Error('主文件必须是项目中的文本文件');
+            if (this._mainPath !== normalized) this.revision++;
             this._mainPath = normalized;
         }
         get(path = this.activePath) {
@@ -227,6 +233,7 @@
                 if (!this._mainPath && file.kind === 'text') this._mainPath = file.path;
             }
             this.totalBytes = size;
+            if (records.length) this.revision++;
             return records.map(({file}) => this.get(file.path));
         }
 
@@ -239,10 +246,19 @@
             this._files = new Map(Array.from(this._files, ([name, entry]) => name === oldPath ? [path, {...entry, path}] : [name, entry]));
             this._sizes.set(path, this._sizes.get(oldPath));
             this._sizes.delete(oldPath);
-            if (this._histories.has(oldPath)) { this._histories.set(path, this._histories.get(oldPath)); this._histories.delete(oldPath); }
+            if (this._histories.has(oldPath)) {
+                const history = this._histories.get(oldPath);
+                for (const tx of [...history.undo, ...history.redo]) {
+                    for (const change of tx.changes) if (change.path === oldPath) change.path = path;
+                    for (const anchor of [tx.beforeSelection, tx.afterSelection]) if (anchor?.path === oldPath) anchor.path = path;
+                }
+                this._histories.set(path, history);
+                this._histories.delete(oldPath);
+            }
             if (this._activePath === oldPath) this._activePath = path;
             if (this._mainPath === oldPath) this._mainPath = path;
             this._closeGroup(path);
+            this.revision++;
             return this.get(path);
         }
 
@@ -252,7 +268,8 @@
             this.totalBytes -= this._sizes.get(path);
             this._files.delete(path);
             this._sizes.delete(path);
-            this._histories.delete(path);
+            this._dropHistory(path);
+            this.revision++;
             if (this._activePath === path) this._activePath = this._files.keys().next().value || null;
             if (this._mainPath === path) this._mainPath = Array.from(this._files.values()).find(file => file.kind === 'text')?.path || null;
             return removed;
@@ -263,11 +280,34 @@
             return this._histories.get(path);
         }
         _closeGroup(path) { if (this._histories.has(path)) this._histories.get(path).groupedAt = 0; }
-        _prune(entries, encoding) {
-            let size = entries.reduce((sum, text) => sum + (encoding === 'latin1' ? text.length : encoder.encode(text).length), 0);
-            while (entries.length > HISTORY_LIMIT || (entries.length > 1 && size > HISTORY_BYTES)) {
-                const text = entries.shift();
-                size -= encoding === 'latin1' ? text.length : encoder.encode(text).length;
+        // Losing a checkpoint also invalidates everything *behind* it in every
+        // linked stack. Never restore only half of a rename or jump over it.
+        _discard(direction, entries) {
+            const pending = new Set(entries);
+            for (const tx of pending) {
+                for (const {path} of tx.changes) {
+                    const stack = this._histories.get(path)?.[direction];
+                    const index = stack?.indexOf(tx) ?? -1;
+                    if (index >= 0) for (const earlier of stack.splice(0, index + 1)) pending.add(earlier);
+                }
+            }
+        }
+        _dropHistory(path) {
+            const history = this._histories.get(path);
+            if (!history) return;
+            this._discard('undo', history.undo);
+            this._discard('redo', history.redo);
+            this._histories.delete(path);
+        }
+        _prune(path, direction) {
+            const stack = this._history(path)[direction];
+            let size = 0;
+            for (let i = stack.length - 1; i >= 0; i--) {
+                size += stack[i].bytes;
+                if (stack.length - i > HISTORY_LIMIT || (i < stack.length - 1 && size > HISTORY_BYTES)) {
+                    this._discard(direction, [stack[i]]);
+                    break;
+                }
             }
         }
         _replacementSize(file, text) {
@@ -286,13 +326,78 @@
             if (!file || file.kind !== 'text') throw new Error('请选择可编辑的文本文件');
             if (text === file.text) return this.get();
             const size = this._replacementSize(file, text);
-            const history = this._history(file.path);
+            this._commit([{path:file.path, before:file.text, after:text, beforeSize:this._sizes.get(file.path), afterSize:size}], {group});
+            return this.get();
+        }
+        // Offsets are JS UTF-16 boundaries in the original (not textarea-
+        // normalized) file. All preconditions are checked before any mutation.
+        applyEdits(edits, options = {}) {
+            if (options.revision !== this.revision) throw new Error('项目已变化，请重新定位后再编辑');
+            if (!Array.isArray(edits)) throw new Error('需要源码修改列表');
+            const groups = new Map();
+            for (const edit of edits) {
+                const {path, start, end, original, replacement} = edit;
+                const file = this._files.get(path);
+                if (file?.kind !== 'text') throw new Error('目标不是文本文件：' + path);
+                if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+                    end > file.text.length || typeof replacement !== 'string' || file.text.slice(start, end) !== original) {
+                    throw new Error('原文或区间不匹配：' + path);
+                }
+                for (const position of [start, end]) {
+                    if (/[\udc00-\udfff]/.test(file.text[position] || '') ||
+                        (file.text[position] === '\n' && file.text[position - 1] === '\r')) {
+                        throw new Error('不能拆开 Unicode 字符或 CRLF 换行');
+                    }
+                }
+                if (!groups.has(path)) groups.set(path, []);
+                groups.get(path).push(edit);
+            }
+            const changes = [];
+            let total = this.totalBytes;
+            for (const [path, patches] of groups) {
+                const {text:before, encoding} = this._files.get(path);
+                const parts = [];
+                let cursor = 0, previous = -1;
+                for (const {start,end,replacement} of patches.sort((a,b) => a.start-b.start)) {
+                    if (start < cursor || previous === start) throw new Error('修改区间重叠：' + path);
+                    parts.push(before.slice(cursor,start),replacement);
+                    previous = start;
+                    cursor = end;
+                }
+                const after = parts.join('') + before.slice(cursor);
+                if (after === before) continue;
+                const beforeSize = this._sizes.get(path), afterSize = checkText(after,encoding);
+                total += afterSize - beforeSize;
+                changes.push({path,before,after,beforeSize,afterSize});
+            }
+            if (total > MAX_TOTAL_BYTES) throw new Error('项目大小不能超过 50 MB');
+            return changes.length ? this._commit(changes, options) : null;
+        }
+        _commit(changes, {group = false, title = '编辑源码', beforeSelection, afterSelection}) {
             const now = Date.now();
-            if (!group || !history.groupedAt || now - history.groupedAt > 700 || history.redo.length) history.undo.push(file.text);
-            this._prune(history.undo, file.encoding);
-            history.redo = [];
-            history.groupedAt = group ? now : 0;
-            return this._replace(file, text, size);
+            const history = this._history(changes[0].path);
+            const prior = history.undo.at(-1);
+            const merge = group && changes.length === 1 && prior?.changes.length === 1 && prior.group === group &&
+                prior.order === this._sequence && history.groupedAt && now - history.groupedAt <= 700 && !history.redo.length;
+            if (merge) {
+                history.undo.pop();
+                changes[0].before = prior.changes[0].before;
+                changes[0].beforeSize = prior.changes[0].beforeSize;
+                beforeSelection = prior.beforeSelection;
+            }
+            const tx = {changes, title, group, order: ++this._sequence,
+                beforeSelection: beforeSelection && {...beforeSelection}, afterSelection: afterSelection && {...afterSelection},
+                bytes: changes.reduce((sum,c) => sum + Math.max(c.beforeSize,c.afterSize),0)};
+            for (const {path, after, afterSize} of changes) {
+                const stack = this._history(path);
+                this._discard('redo', stack.redo);
+                stack.undo.push(tx);
+                stack.groupedAt = group ? now : 0;
+                this._replace(this._files.get(path), after, afterSize);
+            }
+            for (const {path} of changes) this._prune(path,'undo');
+            this.revision++;
+            return tx;
         }
         setEncoding(path, encoding) {
             const file = this._files.get(path);
@@ -303,24 +408,44 @@
             const size = this._replacementSize(converted, file.text);
             // An encoding change starts a new edit history so an old state cannot
             // silently restore characters that the chosen encoding cannot represent.
-            this._histories.delete(path);
+            this._dropHistory(path);
+            this.revision++;
             return this._replace(converted, file.text, size);
         }
-        canUndo() { return Boolean(this._histories.get(this.activePath)?.undo.length); }
-        canRedo() { return Boolean(this._histories.get(this.activePath)?.redo.length); }
-        undo() { return this._restore('undo', 'redo'); }
-        redo() { return this._restore('redo', 'undo'); }
-        _restore(from, to) {
-            const file = this._files.get(this.activePath);
-            const history = this._histories.get(this.activePath);
-            if (!file || file.kind !== 'text' || !history?.[from].length) return null;
-            const text = history[from][history[from].length - 1];
-            const size = this._replacementSize(file, text);
-            history[from].pop();
-            history[to].push(file.text);
-            this._prune(history[to], file.encoding);
-            history.groupedAt = 0;
-            return this._replace(file, text, size);
+        historyEntry(direction, project = false) {
+            if (!['undo','redo'].includes(direction)) return null;
+            let tx = this._histories.get(this.activePath)?.[direction].at(-1);
+            if (project) {
+                for (const stack of this._histories.values()) {
+                    const candidate = stack[direction].at(-1);
+                    if (candidate && (!tx || candidate.order > tx.order)) tx = candidate;
+                }
+            }
+            return tx && tx.changes.every(({path}) => this._histories.get(path)?.[direction].at(-1) === tx) ? tx : null;
+        }
+        canUndo() { return Boolean(this.historyEntry('undo')); }
+        canRedo() { return Boolean(this.historyEntry('redo')); }
+        undo() { return this.restoreHistory('undo') && this.get(); }
+        redo() { return this.restoreHistory('redo') && this.get(); }
+        restoreHistory(from, project = false) {
+            const tx = this.historyEntry(from, project);
+            if (!tx) return null;
+            const to = from === 'undo' ? 'redo' : 'undo';
+            const field = from === 'undo' ? 'before' : 'after';
+            const bytes = field + 'Size';
+            const total = tx.changes.reduce((sum,c) => sum - this._sizes.get(c.path) + c[bytes], this.totalBytes);
+            if (total > MAX_TOTAL_BYTES) throw new Error('项目大小不能超过 50 MB');
+            for (const change of tx.changes) {
+                const history = this._history(change.path);
+                history[from].pop();
+                history[to].push(tx);
+                history.groupedAt = 0;
+                this._replace(this._files.get(change.path), change[field], change[bytes]);
+            }
+            for (const {path} of tx.changes) this._prune(path,to);
+            tx.order = ++this._sequence;
+            this.revision++;
+            return tx;
         }
 
         serialize() {
