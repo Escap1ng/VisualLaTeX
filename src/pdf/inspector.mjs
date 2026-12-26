@@ -509,7 +509,7 @@ export class Inspector {
             const coverage=p.maps.coverage;
             info.append(text('字形 '+coverage.glyphs+' 个 · 已定位 '+coverage.mapped+' / '+coverage.eligible+' 个对象。未确认的内容保留源码入口。'));
         } else info.append(text('尚无成功排版结果'));
-        info.append(row(this.button('导出项目 ZIP',()=>d.zip()),this.button('查看源码',()=>d.showTab('Source'))));
+        info.append(row(this.button('导出项目 ZIP',()=>d.app.exportProject()),this.button('查看源码',()=>d.showTab('Source'))));
         root.append(info);
         const snaps=d.snapshots;
         if (p && snaps.length) {

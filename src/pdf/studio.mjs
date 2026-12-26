@@ -25,13 +25,6 @@ function locateRange(paper,node,target) {
     return {anchor:point,marks:start===end?[point]:selectionRects(boxes,start,end)};
 }
 function sourceAnchor(n) {return n?{path:n.path,start:n.start,end:n.end,side:'object'}:null;}
-function saveBlob(blob,name) {
-    const url=URL.createObjectURL(blob);
-    const link=document.createElement('a');
-    link.href=url;link.download=name;
-    document.body.append(link);link.click();link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),30000);
-}
 function moved(offset,edits,path) {
     let delta=0;
     for (const e of edits) if (e.path===path) {
@@ -538,13 +531,8 @@ export class PDFStudio {
         try {
             if (!this.fresh || !this.paper.verified) await this.build({full:true});
             if (this.fresh && this.paper.verified && !this.signal.aborted)
-                saveBlob(this.paper.blob,this.mainPath.split('/').at(-1).replace(/\.[^.]+$/,'')+'.pdf');
+                this.app.download(this.paper.blob,this.mainPath.split('/').at(-1).replace(/\.[^.]+$/,'')+'.pdf');
         } finally {this.exporting=false;this.tools();}
-    }
-    zip() {
-        const entries=this.app.exportEntries();
-        const data=globalThis.ProjectArchive.writeZip(entries,{comment:this.app.exportComment(entries)});
-        saveBlob(new Blob([data],{type:'application/zip'}),(this.model.name||'project').replace(/[\\/:*?"<>|]/g,'_')+'.zip');
     }
     revert(snapshot) {
         this.commit(restoreChanges(this.project(),snapshot.project),'恢复快照',{beforeSelection:this.input.current});

@@ -60,6 +60,25 @@ test('ZIP round-trip preserves explicit UTF-8 text and binary kinds without chan
     assert.equal(f.node('assetPanel').hidden, false);
 });
 
+test('multi-chunk assets and Latin-1 text survive ZIP export without losing bytes at a chunk boundary', async () => {
+    const f = await fixture();
+    const bytes = Uint8Array.from({length: 8192 * 5 + 3}, (_, i) => i % 256);
+    const files = [
+        text('main.tex', 'No changes\r\n'), binary('figures/photo.png', bytes),
+        text('raw.bib', Buffer.from(bytes).toString('latin1'), 'latin1'),
+        binary('blank.dat', new Uint8Array()),
+        binary('narrow.bin', Uint8Array.of(0, 128, 255))
+    ];
+    f.app.replaceProject(new f.context.ProjectModel({files}));
+    const initial = f.app.model.serialize();
+    const zip = await exportProject(f);
+    await importProject(f, zip);
+    assert.equal(f.app.model.serialize(), initial);
+    for (const path of ['figures/photo.png', 'raw.bib']) {
+        assert.deepEqual(f.app.exportEntries().find(entry => entry.path === path).bytes, bytes);
+    }
+});
+
 test('older workspace ZIP metadata and third-party ZIPs continue using byte detection', async () => {
     const f = await fixture();
     const files = [{path: 'notes.txt', bytes: encode('ordinary UTF-8')},
