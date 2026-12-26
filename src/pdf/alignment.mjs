@@ -25,13 +25,23 @@ function encode(value) {
 // denominators outside the prose baseline. Do not concatenate across them.
 function protectedRegions(page) {
     const buckets=new Map();
-    for (const b of page.boxes) {
+    function reserve(b) {
         const start=Math.floor(Math.max(0,b.top-1)/12);
         const end=Math.floor(Math.min(page.height,b.top+b.h+1)/12);
         for (let key=start;key<=end;key++) {
             if (!buckets.has(key)) buckets.set(key,[]);
             buckets.get(key).push(b);
         }
+    }
+    for (const b of page.boxes) reserve(b);
+    // A user macro may generate additional formula pairs on a line. Even if
+    // the source index cannot map them to an editor, their ink is not prose.
+    let open=null;
+    for (const m of page.marks) if (m.type==='$') {
+        if (!open) {open=m;continue;}
+        if (open.path===m.path && Math.abs(open.y-m.y)<0.6 && m.x>open.x)
+            reserve({x:open.x,top:m.y-9,w:m.x-open.x,h:12});
+        open=null;
     }
     return g=>{
         const x=g.x+g.w*0.5,y=g.y-g.em*0.24;

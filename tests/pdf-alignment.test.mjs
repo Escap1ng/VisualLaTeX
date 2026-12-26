@@ -123,3 +123,13 @@ test('opaque macro output cannot turn a following punctuation mark into proof of
     assert.equal(f.hit(63),null);
     assert.equal(f.hit(78),null);
 });
+test('an unowned, macro-generated inline expression is never clickable as a prose occurrence',()=>{
+    const f=fixture('X \\generated{} $z$ X.',[[['X X z X.',2,100,[
+        ['$',0,2,20,100,0,0,0],['$',0,2,25,100,0,0,0],
+        ['$',0,2,30,100,0,0,0],['$',0,2,35,100,0,0,0]
+    ]]]],'\\newcommand{\\generated}{$X$}');
+    assert.equal(f.hit(22),null);
+    assert.equal(f.hit(32),null);
+    assert.equal(f.hit(12).kind,'text');
+    assert.equal(f.hit(42).kind,'text');
+});
