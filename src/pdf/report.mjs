@@ -19,12 +19,26 @@ export function restoreChanges(current,snapshot) {
     return changesBetween(current,snapshot).map(d=>patch(d.path,files.get(d.path),d.start,d.end,d.replacement));
 }
 const warningKey=item=>item.type+' '+item.message.replace(/(?:on input line |at lines? )\d+(?:--\d+)?\.?/gi,'').trim();
+function unmatched(items=[],reference=[]) {
+    // Match exact messages first, then allow a warning to move lines. Each
+    // baseline occurrence can cover only one occurrence in the candidate.
+    function subtract(a,b,key) {
+        const pool=new Map();
+        for (const w of b) pool.set(key(w),(pool.get(key(w))||0)+1);
+        return a.filter(w=>{
+            const id=key(w),count=pool.get(id);
+            if (!count) return true;
+            pool.set(id,count-1);
+            return false;
+        });
+    }
+    const exact=w=>w.type+' '+w.message;
+    return subtract(subtract(items,reference,exact),subtract(reference,items,exact),warningKey);
+}
 export function compare(before,after) {
     const old=before?.layout||{},next=after.layout;
-    const warnings=new Set((old.warnings||[]).map(warningKey));
-    const added=(next.warnings||[]).filter(w=>!warnings.has(warningKey(w)));
-    const current=new Set((next.warnings||[]).map(warningKey));
-    const removed=(old.warnings||[]).filter(w=>!current.has(warningKey(w)));
+    const added=unmatched(next.warnings,old.warnings);
+    const removed=unmatched(old.warnings,next.warnings);
     const changedKeys=[];
     for (const [prop,kind] of [['labels','标签'],['bibliography','文献']]) {
         const a=new Map((old[prop]||[]).map(l=>[l.key,l]));
@@ -35,7 +49,7 @@ export function compare(before,after) {
                 changedKeys.push({key,kind,from,to});
         }
     }
-    const changes=before?.project?changesBetween(before.project,after.project):[];
+    const changes=before?.project && after.project?changesBetween(before.project,after.project):[];
     return {changes,added,removed,changedKeys,before:summary(old),after:summary(next)};
 }
 export function summary(layout) {
@@ -74,16 +88,17 @@ export function remember(snapshots,next) {
     return kept;
 }
 export function proposals(index,image,{minimum,tryPlacement=false,limit=16}) {
+    limit=Number.isSafeInteger(limit)?Math.max(0,Math.min(limit,16)):16;
     const width=image.image.width;
     if (!width || !Number.isFinite(minimum) || minimum<0.02 || minimum>width.value)
         throw new Error('请选择有效的图片最小宽度');
     const result=[];
     const parent=index.byId.get(image.parent);
     if (tryPlacement && parent?.kind==='float') {
-        for (const value of ['htbp','!htbp','tbp','ht']) if (value!==parent.placement?.value)
+        for (const value of ['htbp','!htbp','tbp','ht']) if (value!==parent.placement?.value && result.length<limit)
             result.push({change:changePlacement(index,parent,value),name:'位置 ['+value+']',factor:width.value});
     }
-    const start=Math.ceil(width.value*100-1e-7)-1;
+    const start=Math.min(300,Math.ceil(width.value*100-1e-7)-1);
     const end=Math.ceil(minimum*100-1e-7);
     const slots=Math.max(0,limit-result.length);
     const length=Math.min(slots,Math.max(0,start-end+1));
@@ -98,6 +113,7 @@ export async function optimize(base,image,settings,compile,onProgress,signal) {
     if (!base.verified || !base.layout.pageCount || base.layout.truncated) throw new Error('请先获得完整的 PDF 页码与映射');
     if (!Number.isSafeInteger(settings.target) || settings.target<1 || settings.target>base.layout.pageCount)
         throw new Error('请输入有效的目标页数');
+    if (settings.target===base.layout.pageCount) throw new Error('当前文档已符合目标页数，无需缩小图片');
     const trials=proposals(base.index,image,settings);
     if (!trials.length) throw new Error('请调低最小图宽，或勾选尝试浮动位置');
     const results=[];

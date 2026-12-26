@@ -325,9 +325,9 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         for (const item of parsed.metadata) meta.set(item.name,meta.has(item.name)?null:item);
         for (const name of parsed.shadowed) definitions.set(name,null);
     }
-    const byId=new Map(), byPath=new Map(), nodes=[], calls=new Map(), byLine=new Map();
+    const byId=new Map(), byPath=new Map(), nodes=[], calls=new Map();
     for (const parsed of active.values()) {
-        const list=[], lines=new Map();
+        const list=[];
         for (const original of parsed.nodes) {
             let node=original;
             if (meta.has(node.heading)) {
@@ -350,15 +350,8 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
                 node={...node,value:expected(node,labels,bibliography)};
             }
             list.push(node);nodes.push(node);byId.set(node.id,node);
-            if (!node.hidden) {
-                for (let n=node.line;n<=Math.min(node.last,node.line+2048);n++) {
-                    if (!lines.has(n)) lines.set(n,[]);
-                    lines.get(n).push(node);
-                }
-            }
         }
         byPath.set(parsed.path,list);
-        byLine.set(parsed.path,lines);
     }
     const find=(path,offset)=> {
         const list=byPath.get(path)||[];
@@ -369,5 +362,5 @@ export function buildIndex(files,mainPath,layout={},cache=new Map()) {
         }
         return best;
     };
-    return {mainPath,active,files:source,links,unresolved,definitions,calls,nodes,byId,byPath,byLine,find,labels,bibliography};
+    return {mainPath,active,files:source,links,unresolved,definitions,calls,nodes,byId,byPath,find,labels,bibliography};
 }

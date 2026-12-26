@@ -330,9 +330,9 @@ export class Inspector {
             row(amount,create('span','','%'),this.main('应用宽度',apply)),this.button('恢复预览',()=>{amount.value=slider.value=percent;d.draw();}));
         if (width) {
             this.card.append(text('拖动纸面右下角手柄，松开后写入图宽。'));
-            if (d.fresh && d.paper.verified && d.paper.layout.pageCount && width.value>=0.03) {
+            if (d.fresh && d.paper.verified && d.paper.layout.pageCount>1 && width.value>=0.03) {
                 const minimum=numeric(Math.max(2,Math.floor(percent)-10),2,percent,1);
-                const target=numeric(Math.max(1,d.paper.pages.length-1),1,d.paper.pages.length);
+                const target=numeric(d.paper.pages.length-1,1,d.paper.pages.length-1);
                 const placements=input('1','checkbox');
                 this.trialButton=this.main('开始试排',()=>d.search(node,{
                     target:target.valueAsNumber,minimum:minimum.valueAsNumber/100,tryPlacement:placements.checked
@@ -343,7 +343,7 @@ export class Inspector {
                 area.append(this.trialButton,this.trialStatus);
                 area.open=true;
                 this.card.append(area);
-            } else this.card.append(text('完整编译后可试排不同的图片宽度。'));
+            } else if (!d.fresh || !d.paper.verified) this.card.append(text('完整编译后可试排不同的图片宽度。'));
         }
     }
     width(n,value) {

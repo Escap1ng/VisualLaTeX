@@ -101,6 +101,19 @@ test('unverified trials, invalid goals and aborts do not become recommendations'
     assert.equal(none.chosen,null);
     assert.equal(none.results.length,5);
 });
+test('trials account for repeated overflows and never shrink a figure when the target is already met',async()=>{
+    const warn=line=>({type:'overflow',message:'Overfull \\hbox (5pt too wide) in paragraph at lines '+line+'--'+(line+1),line});
+    const paper={...base,layout:layout(2,{warnings:[warn(5)]})};
+    const diff=compare(paper,{layout:layout(1,{warnings:[warn(12),warn(5)]})});
+    assert.deepEqual(diff.added,[warn(12)]);
+    assert.equal(diff.removed.length,0);
+    assert.equal(compare(paper,{layout:layout(1,{warnings:[warn(8)]})}).added.length,0);
+    const trial=await optimize(paper,image,options,async()=>({layout:layout(1,{warnings:[warn(5),warn(10)]})}),null,signal);
+    assert.equal(trial.chosen,null);
+    await assert.rejects(optimize(paper,image,{...options,target:2},()=>assert.fail(),null,signal),/已符合目标/);
+    assert.equal(proposals(index,image,{minimum:.02,limit:22}).length,16);
+    assert.equal(proposals(index,image,{minimum:.02,limit:1,tryPlacement:true}).length,1);
+});
 test('only verified revisions enter bounded snapshots and a restore patches the changed interval',()=>{
     const after=structuredClone(project);
     after.files[0].text=input.replace('0.85','0.84');
